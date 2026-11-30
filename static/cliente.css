@@ -139,6 +139,9 @@ button { font-family: inherit; }
   background: var(--verde-oscuro); border-top: 1px solid var(--divisor);
 }
 .cli-barra-abajo:empty { display: none; }
+/* El honeypot del form de confirmar: fuera de la pantalla (no display:none, que algunos bots
+   detectan y saltean). */
+.cli-trampa { position: absolute; left: -10000px; top: auto; width: 1px; height: 1px; overflow: hidden; }
 .cli-barra-fila { display: flex; gap: 12px; }
 .cli-barra-fila .cli-boton { flex: 1; }
 

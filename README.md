@@ -575,13 +575,17 @@ Todo lo que está bajo `/admin` pide una sesión; `/`, `/login` y `/static/` son
   un admin que ya no existe, además la borra del navegador; `/login` hace lo mismo y muestra el
   formulario en vez de mandar al panel.
 - **Salir:** el botón "Salir" de la barra lateral borra la cookie.
+- **Límite de intentos:** después de **5 fallos en 15 minutos** (desde la misma IP o para el
+  mismo mail) dice "Demasiados intentos, probá en unos minutos" sin mirar la contraseña. Entrar
+  bien resetea el contador. Va en memoria, porque hay una sola instancia: si la app se reinicia,
+  arranca de cero.
 
 Variables del `.env` (el Makefile se las pasa a la app):
 
 | Variable         | Para qué |
 |------------------|----------|
 | `SESSION_SECRET` | Clave para firmar las cookies. **Obligatoria**, de al menos 32 caracteres; sin ella la app no arranca. Generala con `openssl rand -hex 32`. **Cambiarla cierra la sesión de todos.** |
-| `COOKIE_SECURE`  | `true` en producción (HTTPS), así la cookie solo viaja cifrada. En localhost, `false`. |
+| `COOKIE_SECURE`  | `true` con HTTPS (staging), así la cookie solo viaja cifrada. En localhost, `false`. Con `AMBIENTE=produccion` es `Secure` siempre, esté o no. |
 | `ADMIN_EMAILS`   | Mails que pueden ser admin, separados por coma (ver "Admins"). |
 | `DEV_ADMIN_EMAIL`, `DEV_ADMIN_PASSWORD` | **Solo desarrollo.** Admin que se crea solo al arrancar (ver "Admins"). |
 
@@ -602,7 +606,47 @@ Al arrancar, la app:
   hay algunas sí y otras no, no arranca y dice cuál falta;
 - **con `AMBIENTE=staging`** muestra la franja "AMBIENTE DE PRUEBA · los pedidos no son reales" en
   el panel y en la web, y les pide a los buscadores que no indexen: `<meta name="robots">` y el
-  header `X-Robots-Tag` en todas las respuestas.
+  header `X-Robots-Tag` en todas las respuestas;
+- **con `AMBIENTE=produccion`:**
+  - **no arranca si está `DEV_ADMIN_EMAIL`, `DEV_ADMIN_PASSWORD` o `DEV_DATOS_PRUEBA`**, y dice
+    cuál. Son solo para la compu: un admin con la contraseña del `.env`, o pedidos de prueba
+    mezclados con los de verdad;
+  - **la cookie de sesión es `Secure` siempre**, aunque falte `COOKIE_SECURE`;
+  - no muestra la franja y deja indexar (es la web de verdad).
+
+### Seguridad
+
+Va todo en la app, sin librerías nuevas:
+
+- **Login:** 5 fallos en 15 minutos por IP o por mail y se bloquea (ver "Login").
+- **Pedidos de la web:** como mucho **5 por hora desde la misma IP** (`maxPedidosPorHora` en
+  `handlers/cliente.go`). El sexto ve "Recibimos varios pedidos desde tu conexión…" y el carrito
+  le queda. El form de confirmar tiene un **honeypot**: un campo oculto (`sitio_web`) que una
+  persona no ve y un bot llena. Si viene lleno, el pedido se descarta en silencio (va al inicio,
+  y queda en el log).
+- **La IP del cliente:** detrás de Railway, la conexión llega desde su proxy. El proxy agrega al
+  final de `X-Forwarded-For` la IP desde la que le llegó la conexión, y la app toma **ese último
+  valor**. Los anteriores los puede inventar el cliente. Si un día se suma otro proxy adelante
+  (Cloudflare), hay que tomar el anteúltimo: ver `ipCliente` en `handlers/limite.go`.
+- **Cabeceras en todas las respuestas:** `X-Content-Type-Options: nosniff`,
+  `Referrer-Policy: same-origin`, `X-Frame-Options: DENY` y una **Content-Security-Policy**:
+  - scripts solo propios y htmx de unpkg, sin inline ni eval (htmx va con `allowEval: false`;
+    por eso el Esc del modal está en `panel.js`);
+  - imágenes propias, `data:` (la vista previa de la foto) y las de `FOTOS_URL_PUBLICA`;
+  - `frame-ancestors 'none'`.
+
+  **Si se agrega algo externo** (otro CDN, otra fuente, un mapa), hay que sumarlo en
+  `politicaContenido` (`main.go`), o el navegador lo bloquea. Se ve en la consola: "Refused to
+  load… Content Security Policy".
+- **Origen en el panel:** un POST, PUT o DELETE a `/admin` que trae un header `Origin` de otro
+  sitio se rechaza: 403, o `HX-Redirect` con htmx. Frena el CSRF, junto con la cookie
+  `SameSite=Lax`.
+- **El servidor tiene tiempos máximos:**
+  - 5 s para los headers;
+  - 30 s para leer el pedido (alcanza para una foto de 5 MB);
+  - 30 s para responder;
+  - 2 minutos para una conexión ociosa.
+- **El link de seguimiento** tiene 12 caracteres al azar. Los links viejos de 8 siguen andando.
 
 ### Railway
 
@@ -617,7 +661,7 @@ Al arrancar, la app:
    | `SESSION_SECRET` | `openssl rand -hex 32` (una distinta por ambiente) |
    | `ADMIN_EMAILS` | Los mails del personal |
    | `COOKIE_SECURE` | `true` (Railway sirve con HTTPS) |
-   | `AMBIENTE` | `staging` |
+   | `AMBIENTE` | `staging` (en el de producción, `produccion`) |
    | `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `FOTOS_URL_PUBLICA` | Los de R2 (abajo) |
 
    **Sin `DEV_ADMIN_*` ni `DEV_DATOS_PRUEBA`:** esas son solo para la compu.
@@ -732,7 +776,7 @@ Corre contra la base local de `make up`, en http://localhost:8091.
 
 ## Notas
 
-- El único archivo `.js` local es `static/panel.js` (el botón COPIAR del detalle de un pedido); todo lo demás es htmx.
+- Los únicos `.js` locales son `static/panel.js` (COPIAR, cerrar el modal con Esc y activar las notificaciones) y `static/sw.js` (las notificaciones push); todo lo demás es htmx.
 - `make test` ejecuta los paquetes de a uno (`go test -p 1`) porque los tests de `handlers`,
   `db`, `pedidos` y `seed` comparten la base de test (`forestburger_test`).
 - Asegurarse de tener `$(go env GOPATH)/bin` en la variable de entorno `PATH`

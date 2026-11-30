@@ -16,6 +16,15 @@ import (
 // qué mails son de admins probando el login.
 const errorLogin = "Mail o contraseña incorrectos."
 
+// Límite de intentos de login: después de maxFallosLogin fallos en ventanaLogin (desde la misma IP
+// o para el mismo mail) ya no se mira la contraseña, así no se puede probar contraseñas de a miles.
+// Por IP frena a uno que prueba muchos mails; por mail, a uno que prueba un mail desde muchas IPs.
+const (
+	maxFallosLogin  = 5
+	ventanaLogin    = 15 * time.Minute
+	errorDemasiados = "Demasiados intentos, probá en unos minutos."
+)
+
 // sesionAdmin revisa la cookie de sesión y devuelve el email si es de un admin que puede entrar:
 // firma y vencimiento bien, el mail sigue en ADMIN_EMAILS y el admin sigue existiendo en la base
 // (en desarrollo la base se borra en cada make run, y una cookie vieja seguía abriendo el panel).
@@ -39,6 +48,15 @@ func (a *API) sesionAdmin(r *http.Request) (email string, borrar bool, err error
 // un pedido común lo redirige al login recordando a dónde quería ir.
 func (a *API) RequiereAdmin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !mismoOrigen(r) {
+			if esHTMX(r) {
+				w.Header().Set("HX-Redirect", "/admin")
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			http.Error(w, "Origen no permitido", http.StatusForbidden)
+			return
+		}
 		email, borrar, err := a.sesionAdmin(r)
 		if err != nil {
 			http.Error(w, "No se pudo verificar la sesión", http.StatusInternalServerError)
@@ -76,6 +94,23 @@ func (a *API) RequiereAdmin(next http.Handler) http.Handler {
 	})
 }
 
+// mismoOrigen frena el CSRF: un POST (o PUT, DELETE) al panel tiene que venir de una página del
+// propio sitio. El navegador manda el header Origin en esos pedidos, y si es otro sitio (una página
+// que arma un form que apunta al panel) se rechaza. GET y HEAD no cambian nada y pasan siempre.
+// Sin Origin (navegadores viejos, curl, los tests) también pasa: la cookie de sesión es
+// SameSite=Lax, y el navegador ya no la manda en un POST que viene de otro sitio.
+func mismoOrigen(r *http.Request) bool {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		return true
+	}
+	origen := r.Header.Get("Origin")
+	if origen == "" {
+		return true
+	}
+	u, err := url.Parse(origen)
+	return err == nil && u.Host == r.Host
+}
+
 // FormLogin: GET /login
 // Con una sesión válida no tiene sentido volver a entrar: va directo al panel. Si la cookie era de
 // un admin que ya no existe, la borra y muestra el login (si no, el login y el panel se mandarían
@@ -110,13 +145,26 @@ func (a *API) Login(w http.ResponseWriter, r *http.Request) {
 	// El form vuelve con el mail escrito, nunca con la contraseña.
 	fallo := views.FormLogin{Email: email, Next: next, Error: errorLogin}
 
-	if !auth.EmailPermitido(email) {
+	// Bloqueado (por la IP o por el mail): ni se mira la contraseña.
+	claveIP, claveMail := "ip:"+ipCliente(r), "email:"+email
+	if a.logins.bloqueado(claveIP) || a.logins.bloqueado(claveMail) {
+		fallo.Error = errorDemasiados
+		renderLogin(w, r, fallo, http.StatusTooManyRequests)
+		return
+	}
+	fallar := func() {
+		a.logins.registrar(claveIP)
+		a.logins.registrar(claveMail)
 		renderLogin(w, r, fallo, http.StatusUnauthorized)
+	}
+
+	if !auth.EmailPermitido(email) {
+		fallar()
 		return
 	}
 	admin, err := a.q.AdminPorEmail(r.Context(), email)
 	if errors.Is(err, sql.ErrNoRows) {
-		renderLogin(w, r, fallo, http.StatusUnauthorized)
+		fallar()
 		return
 	}
 	if err != nil {
@@ -124,10 +172,13 @@ func (a *API) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !auth.PasswordCorrecta(admin.PasswordHash, password) {
-		renderLogin(w, r, fallo, http.StatusUnauthorized)
+		fallar()
 		return
 	}
 
+	// Entró: los fallos de antes no cuentan más.
+	a.logins.limpiar(claveIP)
+	a.logins.limpiar(claveMail)
 	http.SetCookie(w, auth.CrearCookie(admin.Email, time.Now()))
 	http.Redirect(w, r, destinoSeguro(next), http.StatusSeeOther)
 }

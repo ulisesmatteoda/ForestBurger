@@ -15,6 +15,7 @@ func configurar(t *testing.T) {
 	t.Helper()
 	t.Setenv("SESSION_SECRET", secretoTest)
 	t.Setenv("COOKIE_SECURE", "")
+	t.Setenv("AMBIENTE", "")
 	if err := CargarConfig(); err != nil {
 		t.Fatal(err)
 	}
@@ -62,6 +63,23 @@ func TestCookieSecureEnProduccion(t *testing.T) {
 	if !CrearCookie("ana@forestburger.com", time.Now()).Secure {
 		t.Error("con COOKIE_SECURE=true tendría que ser Secure")
 	}
+}
+
+// Con AMBIENTE=produccion la cookie es Secure aunque falte COOKIE_SECURE; en local, no.
+func TestCookieSecureConAmbienteProduccion(t *testing.T) {
+	configurar(t)
+	if CrearCookie("ana@forestburger.com", time.Now()).Secure || BorrarCookie().Secure {
+		t.Error("en local (sin COOKIE_SECURE ni AMBIENTE) no tendría que ser Secure")
+	}
+	t.Setenv("AMBIENTE", "produccion")
+	if err := CargarConfig(); err != nil {
+		t.Fatal(err)
+	}
+	if !CrearCookie("ana@forestburger.com", time.Now()).Secure || !BorrarCookie().Secure {
+		t.Error("con AMBIENTE=produccion tendría que ser Secure siempre")
+	}
+	t.Setenv("AMBIENTE", "")
+	CargarConfig() // que los otros tests no queden con Secure
 }
 
 func TestCookieAlteradaOVencidaSeRechaza(t *testing.T) {

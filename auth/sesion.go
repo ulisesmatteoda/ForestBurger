@@ -31,7 +31,7 @@ var (
 )
 
 // CargarConfig lee SESSION_SECRET (obligatorio, de al menos 32 caracteres) y COOKIE_SECURE
-// ("true" en producción con HTTPS). Se llama una vez al arrancar: sin secreto la app no arranca.
+// ("true" con HTTPS; con AMBIENTE=produccion es Secure siempre). Se llama una vez al arrancar: sin secreto la app no arranca.
 func CargarConfig() error {
 	s := os.Getenv("SESSION_SECRET")
 	if len(s) < largoMinSecreto {
@@ -39,7 +39,9 @@ func CargarConfig() error {
 			"Generá uno con: openssl rand -hex 32")
 	}
 	secreto = []byte(s)
-	cookieSegura = os.Getenv("COOKIE_SECURE") == "true"
+	// En producción va siempre por HTTPS: la cookie es Secure aunque falte COOKIE_SECURE, así un
+	// olvido en las variables no la deja viajar sin cifrar.
+	cookieSegura = os.Getenv("COOKIE_SECURE") == "true" || os.Getenv("AMBIENTE") == "produccion"
 	return nil
 }
 

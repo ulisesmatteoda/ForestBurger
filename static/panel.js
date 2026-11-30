@@ -1,4 +1,5 @@
-// El único JS del panel: lo que htmx no puede hacer. Copiar al portapapeles solo se puede desde JS.
+// El único JS del panel: lo que htmx no puede hacer (copiar al portapapeles, cerrar el modal con
+// Esc sin eval, las notificaciones push).
 // Escucha los clics en todo el documento (y no en cada botón), así anda también en los modales que
 // trae htmx después de cargar la página.
 
@@ -15,6 +16,15 @@ document.addEventListener("click", async (evento) => {
     boton.textContent = "Copialo a mano";
   }
   setTimeout(() => { boton.textContent = original; }, 2000);
+});
+
+// Esc cierra el modal abierto: toca su ✕, que es la que le pide al servidor el modal vacío. Va acá
+// y no en un hx-trigger con filtro (keyup[key=='Escape']) porque esos filtros necesitan eval, y la
+// Content-Security-Policy no lo deja.
+document.addEventListener("keyup", (evento) => {
+  if (evento.key !== "Escape") return;
+  const cerrar = document.querySelector("#modal .modal-cabecera .cerrar");
+  if (cerrar) cerrar.click();
 });
 
 // ---------- Notificaciones push (Ajustes → Notificaciones) ----------

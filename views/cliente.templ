@@ -167,7 +167,7 @@ templ DocumentoCliente(titulo string) {
 			@metaNoIndex()
 			<meta name="theme-color" content="#023320"/>
 			<link rel="icon" type="image/png" href="/static/icons/icon-192.png"/>
-			<meta name="htmx-config" content='{"historyCacheSize":0,"refreshOnHistoryMiss":true}'/>
+			<meta name="htmx-config" content='{"historyCacheSize":0,"refreshOnHistoryMiss":true,"allowEval":false}'/>
 			<script src="https://unpkg.com/htmx.org@1.9.10"></script>
 			<script src={ "/static/panel.js?v=" + VersionPanelJS } defer></script>
 			<link rel="preconnect" href="https://fonts.googleapis.com"/>
@@ -773,6 +773,12 @@ templ RevisarPage(c VistaCarrito) {
 			}
 		</main>
 		<form method="post" action="/pedido" class="cli-barra-abajo" hx-boost="false">
+			// Honeypot: la persona no lo ve (está fuera de la pantalla) ni llega con Tab; un bot que
+			// completa todos los campos lo llena, y el pedido se descarta en silencio.
+			<div class="cli-trampa" aria-hidden="true">
+				<label for="sitio_web">No completar</label>
+				<input type="text" id="sitio_web" name="sitio_web" tabindex="-1" autocomplete="off"/>
+			</div>
 			<button type="submit" class="cli-boton cli-boton-pedido">
 				<span>CONFIRMAR PEDIDO</span>
 				<span>{ formatPrecio(c.Total) }</span>

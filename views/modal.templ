@@ -20,15 +20,17 @@ type OpcionesModal struct {
 }
 
 // Modal es el marco de todos los modales: el fondo, el cuadro y la cabecera con el título y la ✕.
-// Se cierra pidiendo RutaCerrarModal con la ✕, con Esc o con un clic en el fondo (solo en el
-// fondo: por eso el target:.modal-fondo). Lo de adentro (cuerpo y pie) va como children.
+// Se cierra pidiendo RutaCerrarModal con la ✕ o con un clic en el fondo (solo en el fondo: por eso
+// el target:.modal-fondo). Con Esc, static/panel.js toca la ✕: el filtro de htmx
+// (keyup[key=='Escape']) necesita eval, y la Content-Security-Policy no lo permite. Lo de adentro
+// (cuerpo y pie) va como children.
 templ Modal(o OpcionesModal) {
 	<div
 		class="modal-fondo"
 		hx-get={ RutaCerrarModal }
 		hx-target="#modal"
 		hx-swap="innerHTML"
-		hx-trigger="click target:.modal-fondo, keyup[key=='Escape'] from:body"
+		hx-trigger="click target:.modal-fondo"
 	>
 		<div
 			class={ "modal", templ.KV("chico", o.Chico), templ.KV("mediano", o.Mediano), templ.KV("ancho", o.Ancho) }

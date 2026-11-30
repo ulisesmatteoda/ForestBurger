@@ -18,6 +18,7 @@ type navegador struct {
 	t       *testing.T
 	mux     http.Handler
 	cookies map[string]*http.Cookie
+	ip      string // si está, va como X-Forwarded-For (lo que agrega el proxy de Railway)
 }
 
 func (n *navegador) pedir(metodo, ruta string, form url.Values, htmx bool) *httptest.ResponseRecorder {
@@ -31,6 +32,9 @@ func (n *navegador) pedir(metodo, ruta string, form url.Values, htmx bool) *http
 	}
 	if htmx {
 		req.Header.Set("HX-Request", "true")
+	}
+	if n.ip != "" {
+		req.Header.Set("X-Forwarded-For", n.ip)
 	}
 	for _, c := range n.cookies {
 		req.AddCookie(c)

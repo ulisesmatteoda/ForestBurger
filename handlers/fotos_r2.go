@@ -103,3 +103,12 @@ func (s *almacenR2) borrar(url string) {
 		log.Printf("No se pudo borrar la foto %s de R2: %v", nombre, err)
 	}
 }
+
+// URLFotos es desde dónde ve el navegador las fotos de R2 (FOTOS_URL_PUBLICA), o "" si van al
+// disco y se sirven desde la propia app. La usa la Content-Security-Policy (img-src).
+func (a *API) URLFotos() string {
+	if a.r2 == nil {
+		return ""
+	}
+	return a.r2.urlPublica
+}

@@ -6,10 +6,13 @@ import (
 	"database/sql"
 	_ "embed"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	"forestburger/auth"
@@ -28,6 +31,11 @@ import (
 var schema string
 
 func main() {
+	// En producción no puede haber nada de desarrollo (admin con contraseña del .env, datos de
+	// prueba): si quedó alguna variable, no arranca.
+	if err := revisarProduccion(); err != nil {
+		log.Fatal(err)
+	}
 	// Sin SESSION_SECRET no se pueden firmar las sesiones: mejor no arrancar que arrancar inseguro.
 	if err := auth.CargarConfig(); err != nil {
 		log.Fatal(err)
@@ -78,6 +86,9 @@ func main() {
 	}
 	// AMBIENTE=staging: franja "ambiente de prueba" y que los buscadores no lo indexen.
 	staging := os.Getenv("AMBIENTE") == "staging"
+	if os.Getenv("AMBIENTE") == "produccion" {
+		log.Println("Ambiente de producción (AMBIENTE=produccion): cookie Secure y sin variables DEV_*")
+	}
 	views.Staging = staging
 	if staging {
 		log.Println("Ambiente de prueba (AMBIENTE=staging)")
@@ -110,7 +121,7 @@ func main() {
 	// /login y /logout son públicos; todo /admin pasa por el middleware de sesión.
 	api.Rutas(mux)
 
-	handler := armarHandler(mux, staging)
+	handler := armarHandler(mux, staging, api.URLFotos())
 
 	// Railway (y otros) dicen en qué puerto escuchar con PORT; en local, 8080 como siempre.
 	puerto := os.Getenv("PORT")
@@ -118,17 +129,103 @@ func main() {
 		puerto = "8080"
 	}
 	log.Printf("Servidor escuchando en %s", urlPublica(puerto))
-	log.Fatal(http.ListenAndServe(":"+puerto, handler))
+	log.Fatal(nuevoServidor(":"+puerto, handler).ListenAndServe())
 }
 
-// armarHandler pone los middlewares que van en todas las respuestas: la medición (Server-Timing y
-// el log de los lentos) y, en staging, el noindex.
-func armarHandler(mux http.Handler, staging bool) http.Handler {
-	h := medirPedidos(mux)
+// nuevoServidor arma el servidor con tiempos máximos: http.ListenAndServe no tiene ninguno, y un
+// cliente que abre conexiones y manda los headers de a un byte las deja ocupadas para siempre.
+func nuevoServidor(direccion string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:    direccion,
+		Handler: handler,
+		// Para mandar los headers del pedido: un navegador tarda milisegundos.
+		ReadHeaderTimeout: 5 * time.Second,
+		// Para el pedido entero: alcanza para subir una foto de 5 MB con una conexión lenta.
+		ReadTimeout: 30 * time.Second,
+		// Para responder: lo más lento es "Probar" de las notificaciones, que espera hasta 15 s.
+		WriteTimeout: 30 * time.Second,
+		// Una conexión que quedó abierta sin pedidos (keep-alive) se cierra a los 2 minutos.
+		IdleTimeout: 120 * time.Second,
+	}
+}
+
+// variablesDesarrollo son las que solo tienen sentido en la compu: en producción no pueden estar.
+var variablesDesarrollo = []string{"DEV_ADMIN_EMAIL", "DEV_ADMIN_PASSWORD", "DEV_DATOS_PRUEBA"}
+
+// revisarProduccion: con AMBIENTE=produccion, da error si quedó alguna variable de desarrollo (un
+// admin con la contraseña del .env, o datos de prueba mezclados con los pedidos de verdad).
+func revisarProduccion() error {
+	if os.Getenv("AMBIENTE") != "produccion" {
+		return nil
+	}
+	var hay []string
+	for _, v := range variablesDesarrollo {
+		if os.Getenv(v) != "" {
+			hay = append(hay, v)
+		}
+	}
+	if len(hay) > 0 {
+		return errors.New("AMBIENTE=produccion pero están " + strings.Join(hay, ", ") + ": son solo para desarrollo, sacalas de las variables del servicio")
+	}
+	return nil
+}
+
+// armarHandler pone los middlewares que van en todas las respuestas: las cabeceras de seguridad,
+// la medición (Server-Timing y el log de los lentos) y, en staging, el noindex. urlFotos es la de
+// R2 ("" si las fotos van al disco), para la Content-Security-Policy.
+func armarHandler(mux http.Handler, staging bool, urlFotos string) http.Handler {
+	h := cabecerasSeguridad(medirPedidos(mux), urlFotos)
 	if staging {
 		h = noIndexar(h)
 	}
 	return h
+}
+
+// politicaContenido arma la Content-Security-Policy: le dice al navegador de dónde puede cargar
+// cada cosa, así un script inyectado (si alguna vez se escapara algo mal) no corre ni manda datos
+// afuera. Lo que usa la app:
+//   - scripts: los propios (panel.js) y htmx desde unpkg. Nada inline y sin eval (htmx va con
+//     allowEval en false);
+//   - estilos: los propios y la hoja de Google Fonts. 'unsafe-inline' porque las vistas usan
+//     atributos style (--alto, --columnas, --avance) y htmx agrega un <style> para sus indicadores;
+//   - imágenes: las propias, data: (la vista previa de la foto antes de subirla) y las de R2;
+//   - connect: htmx y los fetch del push van a la propia app;
+//   - frame-ancestors 'none': nadie puede meter la app en un iframe (clickjacking).
+func politicaContenido(urlFotos string) string {
+	img := "'self' data:"
+	if u, err := url.Parse(urlFotos); urlFotos != "" && err == nil && u.Host != "" {
+		img += " " + u.Scheme + "://" + u.Host // solo el origen: con el camino, CSP pide que coincida exacto
+	}
+	return strings.Join([]string{
+		"default-src 'self'",
+		"script-src 'self' https://unpkg.com",
+		"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+		"font-src https://fonts.gstatic.com",
+		"img-src " + img,
+		"connect-src 'self'",
+		"media-src 'self'",
+		"worker-src 'self'",
+		"manifest-src 'self'",
+		"base-uri 'self'",
+		"form-action 'self'",
+		"frame-ancestors 'none'",
+	}, "; ")
+}
+
+// cabecerasSeguridad pone en todas las respuestas las cabeceras que le piden al navegador que sea
+// más estricto: que no adivine el tipo de un archivo (nosniff), que no mande la URL a otros sitios
+// (Referrer-Policy), que no deje meter la página en un iframe (X-Frame-Options, para navegadores
+// viejos; los nuevos usan frame-ancestors) y la CSP.
+func cabecerasSeguridad(next http.Handler, urlFotos string) http.Handler {
+	csp := politicaContenido(urlFotos)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "same-origin")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Content-Security-Policy", csp)
+		next.ServeHTTP(w, r)
+	})
 }
 
 // urlPublica es la dirección por la que se entra: la que da Railway si está, o localhost.

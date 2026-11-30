@@ -38,7 +38,7 @@ const (
 )
 
 const (
-	largoToken        = 8
+	largoToken        = 12
 	letrasToken       = "abcdefghijkmnpqrstuvwxyz23456789" // sin 0/o ni 1/l, que se confunden al dictarlo
 	largoMaxCliente   = 100
 	largoMaxDireccion = 200

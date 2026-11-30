@@ -7,22 +7,29 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	sqlc "forestburger/db/sqlc"
 )
 
 type API struct {
-	db       *sql.DB       // para lo que va en una transacción (guardar los ajustes)
-	q        *sqlc.Queries // las queries de sqlc sobre db
-	dirFotos string        // carpeta donde se guardan las fotos de los productos
-	r2       *almacenR2    // si no es nil, las fotos van a R2 en vez del disco (ConfigurarFotos)
-	push     enviadorPush  // si no es nil, avisa los pedidos nuevos por push (ConfigurarPush)
+	db         *sql.DB       // para lo que va en una transacción (guardar los ajustes)
+	q          *sqlc.Queries // las queries de sqlc sobre db
+	dirFotos   string        // carpeta donde se guardan las fotos de los productos
+	r2         *almacenR2    // si no es nil, las fotos van a R2 en vez del disco (ConfigurarFotos)
+	push       enviadorPush  // si no es nil, avisa los pedidos nuevos por push (ConfigurarPush)
+	logins     *limitador    // los logins fallidos, por IP y por mail (ver Login)
+	pedidosWeb *limitador    // los pedidos de la web, por IP (ver ConfirmarPedido)
 }
 
 // NewAPI arma la API sobre la conexión a la base. Las fotos van a uploads/; los tests la cambian
 // por una carpeta temporal.
 func NewAPI(db *sql.DB) *API {
-	return &API{db: db, q: sqlc.New(db), dirFotos: "uploads"}
+	return &API{
+		db: db, q: sqlc.New(db), dirFotos: "uploads",
+		logins:     nuevoLimitador(maxFallosLogin, ventanaLogin),
+		pedidosWeb: nuevoLimitador(maxPedidosPorHora, time.Hour),
+	}
 }
 
 // ---------- DTOs (lo que ve el cliente de la API) ----------

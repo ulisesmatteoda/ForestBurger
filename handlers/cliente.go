@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -352,10 +353,27 @@ func (a *API) Revisar(w http.ResponseWriter, r *http.Request) {
 	views.RevisarPage(v).Render(r.Context(), w)
 }
 
+// maxPedidosPorHora es cuántos pedidos se aceptan desde una misma IP en una hora: frena a alguien
+// que manda pedidos falsos de a montones. Una familia o una oficina detrás de la misma conexión
+// difícilmente pase de esto.
+const maxPedidosPorHora = 5
+
+// campoTrampa es el honeypot del form de "Revisá tu pedido": un campo que la persona no ve, pero un
+// bot que completa todos los campos sí lo llena.
+const campoTrampa = "sitio_web"
+
+const errorMuchosPedidos = "Recibimos varios pedidos desde tu conexión en la última hora. Si necesitás hacer otro, escribinos por WhatsApp."
+
 // ConfirmarPedido: POST /pedido
 // Crea el pedido (pendiente, origen web), vacía el carrito y manda al seguimiento.
 func (a *API) ConfirmarPedido(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	// El honeypot lleno es un bot: se descarta en silencio, sin decirle que lo detectamos.
+	if r.PostFormValue(campoTrampa) != "" {
+		log.Printf("Pedido descartado (honeypot) desde %s", ipCliente(r))
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
 	c, d := leerCarrito(r), leerDatos(r)
 	msg, err := a.validarPedido(ctx, c, d)
 	if err != nil {
@@ -364,6 +382,11 @@ func (a *API) ConfirmarPedido(w http.ResponseWriter, r *http.Request) {
 	}
 	if msg != "" {
 		http.Redirect(w, r, "/carrito", http.StatusSeeOther)
+		return
+	}
+	claveIP := "ip:" + ipCliente(r)
+	if a.pedidosWeb.bloqueado(claveIP) {
+		a.revisarConError(w, r, c, d, errorMuchosPedidos, http.StatusTooManyRequests)
 		return
 	}
 	n := pedidos.NuevoPedido{
@@ -375,23 +398,30 @@ func (a *API) ConfirmarPedido(w http.ResponseWriter, r *http.Request) {
 	}
 	p, err := pedidos.Crear(ctx, a.db, n)
 	if errors.Is(err, pedidos.ErrPedidoInvalido) {
-		v, errV := a.vistaCarrito(w, r, c, d)
-		if errV != nil {
-			http.Error(w, "No se pudo mandar el pedido", http.StatusInternalServerError)
-			return
-		}
-		v.Error = mensajeCliente(err)
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		views.RevisarPage(v).Render(ctx, w)
+		a.revisarConError(w, r, c, d, mensajeCliente(err), http.StatusOK)
 		return
 	}
 	if err != nil {
 		http.Error(w, "No se pudo mandar el pedido", http.StatusInternalServerError)
 		return
 	}
+	a.pedidosWeb.registrar(claveIP)
 	borrarCookie(w, cookieCarrito) // los datos quedan, para el próximo pedido
 	a.notificarPedidoNuevo(p)      // a los celus del local, si activaron las notificaciones
 	http.Redirect(w, r, "/pedido/"+p.Token, http.StatusSeeOther)
+}
+
+// revisarConError vuelve a mostrar "Revisá tu pedido" con un mensaje para el cliente.
+func (a *API) revisarConError(w http.ResponseWriter, r *http.Request, c carrito, d datosCliente, msg string, status int) {
+	v, err := a.vistaCarrito(w, r, c, d)
+	if err != nil {
+		http.Error(w, "No se pudo mandar el pedido", http.StatusInternalServerError)
+		return
+	}
+	v.Error = msg
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	views.RevisarPage(v).Render(r.Context(), w)
 }
 
 // validarPedido revisa lo que hace falta para mandar el pedido. Devuelve el mensaje para el

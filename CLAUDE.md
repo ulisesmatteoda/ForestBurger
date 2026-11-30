@@ -26,7 +26,7 @@ El diseño está en Figma: archivo `sU9jcobXIMVEt95QMQfrGI`, páginas Admin `15:
 - **El código generado no se sube:** `db/sqlc/*.go` y `views/*_templ.go` están en `.gitignore`. Se regeneran con `make generate` (sqlc + templ), y `build`, `test` y `run` lo hacen solos.
 - Se prefieren soluciones **simples y acordes a lo visto en la cursada** antes que patrones de industria todavía no enseñados (por ejemplo, nada de healthchecks de Docker ni migraciones con herramientas externas).
 - **Sin JavaScript propio.** Todo con htmx y CSS. Las únicas excepciones, para lo que htmx no puede hacer:
-  - `static/panel.js`: copiar al portapapeles y activar o desactivar las notificaciones push;
+  - `static/panel.js`: copiar al portapapeles, cerrar el modal con Esc (los filtros de `hx-trigger` necesitan eval y la CSP no lo permite: htmx va con `allowEval: false`) y activar o desactivar las notificaciones push;
   - `static/sw.js`: el service worker, **solo para las notificaciones push**. No tiene manejador de `fetch`, así que no guarda nada en caché y la app no anda offline.
 - **El esquema es idempotente:**
   - las tablas van con `CREATE TABLE IF NOT EXISTS`;

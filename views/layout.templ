@@ -51,8 +51,10 @@ templ Documento(titulo string) {
 			<meta name="apple-mobile-web-app-title" content="ForestBurger"/>
 			<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
 			// htmx-config: al volver atrás se recarga la página (datos frescos) en vez de mostrar una
-			// copia guardada del body, que podría tener una lista de pedidos vieja.
-			<meta name="htmx-config" content='{"historyCacheSize":0,"refreshOnHistoryMiss":true}'/>
+			// copia guardada del body, que podría tener una lista de pedidos vieja. allowEval en false:
+			// htmx no corre JS escrito en los atributos, así la Content-Security-Policy no necesita
+			// 'unsafe-eval' (ver cabecerasSeguridad en main.go).
+			<meta name="htmx-config" content='{"historyCacheSize":0,"refreshOnHistoryMiss":true,"allowEval":false}'/>
 			<script src="https://unpkg.com/htmx.org@1.9.10"></script>
 			// Lo que htmx no puede hacer (copiar al portapapeles). En el <head> y no en el body: con
 			// hx-boost el body se reemplaza al navegar, y el script se volvería a cargar cada vez.
