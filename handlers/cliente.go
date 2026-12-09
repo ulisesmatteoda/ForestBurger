@@ -825,12 +825,16 @@ func (a *API) promosDeHoy(ctx context.Context) ([]views.PromoMenu, error) {
 	}
 	var out []views.PromoMenu
 	for _, t := range tarjetas {
-		if len(t.Productos) == 0 {
-			continue
+		if len(t.Productos) == 0 || (t.EncabezadoBebidas != "" && len(t.Bebidas) == 0) {
+			continue // no se puede armar: le sacaron todo lo que entraba
+		}
+		desc := strings.TrimSuffix(t.Encabezado, ":") + " " + promos.Lista(t.Productos)
+		if t.EncabezadoBebidas != "" {
+			desc += " " + strings.TrimSuffix(t.EncabezadoBebidas, ":") + " " + promos.Lista(t.Bebidas)
 		}
 		out = append(out, views.PromoMenu{
 			ID: t.ID, Nombre: t.Nombre, Precio: t.Precio, Ahorro: t.Ahorro, Foto: t.Foto,
-			Descripcion: strings.TrimSuffix(t.Encabezado, ":") + " " + promos.Lista(t.Productos) + ".",
+			Descripcion: desc + ".",
 		})
 	}
 	return out, nil

@@ -1,5 +1,5 @@
 // Package promos hace las cuentas y los textos de las promos. Una promo es "elegí N hamburguesas
-// entre estas, de este tamaño, por $X": el cliente arma la suya. No toca la base: el panel le pasa
+// entre estas, de este tamaño (y, si tiene, M bebidas entre estas), por $X": el cliente arma la suya. No toca la base: el panel le pasa
 // los datos y los precios actuales de los productos.
 package promos
 
@@ -35,19 +35,22 @@ type Producto struct {
 	Doble  pedidos.Centavos // 0 si no tiene doble
 }
 
-// Promo son los datos de una promo para hacer sus cuentas y sus textos.
+// Promo son los datos de una promo para hacer sus cuentas y sus textos. Las bebidas van aparte de
+// las hamburguesas: CantidadBebidas (0 = sin bebida) entre Bebidas, sin tamaño (precio Simple).
 type Promo struct {
-	Nombre    string
-	Precio    pedidos.Centavos
-	Cantidad  int
-	Tamano    string
-	Dias      []int // 0 = domingo … 6 = sábado
-	Productos []Producto
+	Nombre          string
+	Precio          pedidos.Centavos
+	Cantidad        int
+	Tamano          string
+	Dias            []int // 0 = domingo … 6 = sábado
+	Productos       []Producto
+	CantidadBebidas int
+	Bebidas         []Producto
 }
 
 // Cuentas compara la promo con pedir lo mismo por separado, a precio de menú. Como el cliente puede
 // repetir (2 entre Classic y Oklahoma puede ser 2 Classic), lo más barato es Cantidad veces la más
-// barata y lo más caro, Cantidad veces la más cara.
+// barata y lo más caro, Cantidad veces la más cara. Con las bebidas, lo mismo.
 type Cuentas struct {
 	Min, Max pedidos.Centavos
 	Ahorro   pedidos.Centavos // Max - Precio: lo más que ahorra el cliente (negativo si no ahorra)
@@ -71,6 +74,20 @@ func Calcular(p Promo) Cuentas {
 	}
 	n := pedidos.Centavos(p.Cantidad)
 	c := Cuentas{Min: n * min, Max: n * max}
+	if p.CantidadBebidas > 0 && len(p.Bebidas) > 0 {
+		bmin, bmax := p.Bebidas[0].Simple, p.Bebidas[0].Simple
+		for _, b := range p.Bebidas[1:] {
+			if b.Simple < bmin {
+				bmin = b.Simple
+			}
+			if b.Simple > bmax {
+				bmax = b.Simple
+			}
+		}
+		nb := pedidos.Centavos(p.CantidadBebidas)
+		c.Min += nb * bmin
+		c.Max += nb * bmax
+	}
 	c.Ahorro = c.Max - p.Precio
 	c.MasCara = p.Precio > c.Max
 	return c
@@ -105,6 +122,10 @@ func Validar(p Promo) error {
 		return invalida("Elegí el tamaño")
 	case len(p.Productos) == 0:
 		return invalida("Marcá al menos un producto que entre en la promo")
+	case p.CantidadBebidas < 0 || p.CantidadBebidas > CantidadMax:
+		return invalida("Las bebidas tienen que ser de 0 a %d", CantidadMax)
+	case p.CantidadBebidas > 0 && len(p.Bebidas) == 0:
+		return invalida("Marcá al menos una bebida que entre en la promo")
 	case len(p.Dias) == 0:
 		return invalida("Elegí al menos un día")
 	}
@@ -137,6 +158,42 @@ func Encabezado(p Promo) string {
 	return fmt.Sprintf("Elegí %d %s entre:", p.Cantidad, queElige(p))
 }
 
+// EncabezadoBebidas es la línea de las bebidas en la tarjeta: "+ 2 bebidas entre:". "" si la promo
+// no trae bebida.
+func EncabezadoBebidas(p Promo) string {
+	if p.CantidadBebidas <= 0 {
+		return ""
+	}
+	return "+ " + Bebidas(p.CantidadBebidas) + " entre:"
+}
+
+// Bebidas: "1 bebida", "2 bebidas".
+func Bebidas(n int) string {
+	if n == 1 {
+		return "1 bebida"
+	}
+	return fmt.Sprintf("%d bebidas", n)
+}
+
+// TextoBebidas es la parte de las bebidas en la descripción: "+ 2 bebidas entre Agua y Gaseosa", o
+// "+ 1 Gaseosa lata" si entra una sola. "" si la promo no trae bebida.
+func TextoBebidas(p Promo) string {
+	if p.CantidadBebidas <= 0 {
+		return ""
+	}
+	nombres := make([]string, len(p.Bebidas))
+	for i, b := range p.Bebidas {
+		nombres[i] = b.Nombre
+	}
+	switch len(nombres) {
+	case 0:
+		return "+ " + Bebidas(p.CantidadBebidas)
+	case 1:
+		return fmt.Sprintf("+ %d %s", p.CantidadBebidas, nombres[0])
+	}
+	return "+ " + Bebidas(p.CantidadBebidas) + " entre " + Lista(nombres)
+}
+
 // Descripcion es el texto completo que ve el cliente: "Elegí 2 hamburguesas simples entre Big
 // Forest, Classic y Oklahoma. Martes a domingo." Con un solo producto: "Elegí 2 Classic simples".
 func Descripcion(p Promo) string {
@@ -147,12 +204,16 @@ func Descripcion(p Promo) string {
 	var texto string
 	switch len(nombres) {
 	case 0:
-		texto = fmt.Sprintf("Elegí %d %s.", p.Cantidad, queElige(p))
+		texto = fmt.Sprintf("Elegí %d %s", p.Cantidad, queElige(p))
 	case 1:
-		texto = fmt.Sprintf("Elegí %d %s %s.", p.Cantidad, nombres[0], tamanoPlural(p))
+		texto = fmt.Sprintf("Elegí %d %s %s", p.Cantidad, nombres[0], tamanoPlural(p))
 	default:
-		texto = fmt.Sprintf("Elegí %d %s entre %s.", p.Cantidad, queElige(p), Lista(nombres))
+		texto = fmt.Sprintf("Elegí %d %s entre %s", p.Cantidad, queElige(p), Lista(nombres))
 	}
+	if b := TextoBebidas(p); b != "" {
+		texto = strings.TrimSuffix(strings.TrimSpace(texto), ",") + " " + b
+	}
+	texto += "."
 	if len(p.Dias) > 0 {
 		texto += " " + TextoDias(p.Dias) + "."
 	}

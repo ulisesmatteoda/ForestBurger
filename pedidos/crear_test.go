@@ -225,3 +225,54 @@ func TestCrear_Promo(t *testing.T) {
 		t.Errorf("una promo pausada: %v", err)
 	}
 }
+
+// Una promo con bebidas: el cliente elige la hamburguesa y la bebida, y las dos quedan en el
+// detalle. La bebida tiene que ser de la promo, ser bebida y estar disponible.
+func TestCrear_PromoConBebidas(t *testing.T) {
+	db := basetest.Abrir(t)
+	c := cargarCatalogo(t, db)
+	ctx := context.Background()
+	q := sqlc.New(db)
+	agua, err := q.CreateProducto(ctx, sqlc.CreateProductoParams{Nombre: "Agua mineral", Categoria: "bebida", Precio: "2500"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr, err := q.CreatePromo(ctx, sqlc.CreatePromoParams{Nombre: "Combo", Precio: "16000", Cantidad: 1, Tamano: "simple", Dias: []int32{0, 1, 2, 3, 4, 5, 6}, Activa: true, CantidadBebidas: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int32{c.classic.ID, c.gaseosa.ID} {
+		q.AddProductoAPromo(ctx, sqlc.AddProductoAPromoParams{PromoID: pr.ID, ProductoID: id})
+	}
+	combo := func(burger int32, bebidas ...int32) NuevoPedido {
+		return NuevoPedido{Cliente: "Ulises", Origen: OrigenWeb, Entrega: EntregaRetiro, Pago: PagoEfectivo,
+			Items: []NuevoItem{{Tamano: TamanoSimple, Cantidad: 1, Promo: &NuevaPromo{PromoID: pr.ID, Elegidas: []Elegida{{ProductoID: burger, Tamano: TamanoSimple}}, Bebidas: bebidas}}}}
+	}
+	p, err := Crear(ctx, db, combo(c.classic.ID, c.gaseosa.ID, c.gaseosa.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Total != "16000.00" {
+		t.Errorf("total = %s; quiero el precio de la promo", p.Total)
+	}
+	items, _ := q.ListItemsPedido(ctx, p.ID)
+	if len(items) != 1 || items[0].Detalle != "Classic (simple) · Gaseosa lata · Gaseosa lata" {
+		t.Errorf("ítem de la promo: %+v", items)
+	}
+
+	casos := map[string]NuevoPedido{
+		"falta una bebida":        combo(c.classic.ID, c.gaseosa.ID),
+		"una bebida que no entra": combo(c.classic.ID, c.gaseosa.ID, agua.ID),
+		"hamburguesa de bebida":   combo(c.classic.ID, c.gaseosa.ID, c.classic.ID),
+		"bebida de hamburguesa":   combo(c.gaseosa.ID, c.gaseosa.ID, c.gaseosa.ID),
+	}
+	for nombre, n := range casos {
+		if _, err := Crear(ctx, db, n); !errors.Is(err, ErrPedidoInvalido) {
+			t.Errorf("%s: quiero ErrPedidoInvalido, vino %v", nombre, err)
+		}
+	}
+	q.UpdateDisponibleProducto(ctx, sqlc.UpdateDisponibleProductoParams{ID: c.gaseosa.ID, Disponible: false})
+	if _, err := Crear(ctx, db, combo(c.classic.ID, c.gaseosa.ID, c.gaseosa.ID)); !errors.Is(err, ErrPedidoInvalido) || !strings.Contains(err.Error(), "agotado") {
+		t.Errorf("bebida agotada: %v", err)
+	}
+}

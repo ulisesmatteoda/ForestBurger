@@ -14,8 +14,8 @@ import (
 	sqlc "forestburger/db/sqlc"
 )
 
-// catalogoPromos carga las hamburguesas del Figma (con doble), una veggie sin doble y una bebida
-// (que no entra en promos). Devuelve los ids por nombre.
+// catalogoPromos carga las hamburguesas del Figma (con doble), una veggie sin doble y dos bebidas
+// (que van en el cupo de bebidas). Devuelve los ids por nombre.
 func catalogoPromos(t *testing.T, q *sqlc.Queries) map[string]int32 {
 	t.Helper()
 	ids := map[string]int32{}
@@ -26,6 +26,7 @@ func catalogoPromos(t *testing.T, q *sqlc.Queries) map[string]int32 {
 		{"Oklahoma", "hamburguesa", "14500", "16500"},
 		{"Not Cheese", "veggie", "14500", ""},
 		{"Gaseosa lata", "bebida", "3500", ""},
+		{"Agua mineral", "bebida", "2500", ""},
 	} {
 		creado, err := q.CreateProducto(context.Background(), sqlc.CreateProductoParams{
 			Nombre: p.nombre, Categoria: p.categoria, Precio: p.simple, PrecioDoble: sql.NullString{String: p.doble, Valid: p.doble != ""},
@@ -101,8 +102,11 @@ func TestNuevaPromo_Modal(t *testing.T) {
 			t.Errorf("el modal no tiene %q", esperado)
 		}
 	}
-	if strings.Contains(body, "Gaseosa lata") {
-		t.Error("las bebidas no entran en promos")
+	// Las bebidas van en su propia lista (name="bebida"), no entre las hamburguesas.
+	for _, esperado := range []string{"¿Cuántas bebidas?", `name="cantidad_bebidas" value="0"`, "QUÉ BEBIDAS ENTRAN", `name="bebida" value="` + "", "Gaseosa lata", "$3.500 por separado"} {
+		if !strings.Contains(body, esperado) {
+			t.Errorf("el modal no tiene %q", esperado)
+		}
 	}
 	if strings.Count(body, `name="dia"`) != 7 || strings.Count(body, `name="dia" value="`) != strings.Count(body, "checked aria-label") {
 		t.Error("los 7 días tendrían que arrancar marcados")
@@ -281,5 +285,49 @@ func TestPromos_PideSesion(t *testing.T) {
 	mux, _ := setupSinSesion(t)
 	if rec := pedirPanel(mux, "/admin/promos/nueva", true); rec.Header().Get("HX-Redirect") != "/login" {
 		t.Error("sin sesión tendría que mandar al login")
+	}
+}
+
+// Una promo con bebidas: 1 hamburguesa a elección + 2 bebidas entre gaseosa y agua. Se guarda el
+// cupo y las bebidas, y la tarjeta las muestra.
+func TestCrearPromo_ConBebidas(t *testing.T) {
+	mux, q := setup(t)
+	ids := catalogoPromos(t, q)
+	f := url.Values{"nombre": {"Combo"}, "precio": {"18000"}, "cantidad": {"1"}, "tamano": {"simple"},
+		"producto": {idTexto(ids["Classic"])}, "dia": {"0", "1", "2", "3", "4", "5", "6"},
+		"cantidad_bebidas": {"2"}, "bebida": {idTexto(ids["Gaseosa lata"]), idTexto(ids["Agua mineral"])}}
+	body := enviarPromo(t, mux, "/admin/promos", f, nil).Body.String()
+	// Por separado, lo más caro: Classic 14.500 + 2 latas 7.000 = 21.500.
+	for _, esperado := range []string{"Combo", "+ 2 bebidas entre:", "Agua mineral", "Gaseosa lata", "Ahorran hasta $3.500"} {
+		if !strings.Contains(body, esperado) {
+			t.Errorf("la tarjeta no tiene %q", esperado)
+		}
+	}
+	lista, _ := q.ListPromos(context.Background())
+	if len(lista) != 1 || lista[0].CantidadBebidas != 2 {
+		t.Fatalf("promo guardada: %+v", lista)
+	}
+	if productos, _ := q.ListProductosDePromo(context.Background(), lista[0].ID); len(productos) != 3 {
+		t.Errorf("tendría que tener la hamburguesa y 2 bebidas, tiene %d", len(productos))
+	}
+
+	// La edición viene con el cupo y las bebidas marcadas.
+	body = pedirPanel(mux, "/admin/promos/"+idTexto(lista[0].ID)+"/editar", true).Body.String()
+	if !strings.Contains(body, `name="cantidad_bebidas" value="2"`) || strings.Count(body, `name="bebida" value=`) != 2 || !strings.Contains(body, "+ 2 bebidas entre Agua mineral y Gaseosa lata") {
+		t.Errorf("el modal de edición no trae las bebidas: %s", body)
+	}
+
+	// Con el cupo en 0, las bebidas marcadas no se guardan.
+	f.Set("cantidad_bebidas", "0")
+	enviarPromo(t, mux, "/admin/promos/"+idTexto(lista[0].ID), f, nil)
+	if productos, _ := q.ListProductosDePromo(context.Background(), lista[0].ID); len(productos) != 1 {
+		t.Errorf("sin bebidas tendría que quedar solo la hamburguesa, tiene %d", len(productos))
+	}
+
+	// Con cupo y sin ninguna marcada, error.
+	f.Set("cantidad_bebidas", "1")
+	f.Del("bebida")
+	if rec := enviarPromo(t, mux, "/admin/promos", f, nil); !strings.Contains(rec.Body.String(), "Marcá al menos una bebida") {
+		t.Errorf("tendría que pedir una bebida: %s", rec.Body.String())
 	}
 }

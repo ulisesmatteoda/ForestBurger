@@ -321,6 +321,46 @@ func TestPromo_ArmarYPedir(t *testing.T) {
 	debeContener(t, "panel", pedirPanel(conSesion(n.mux, adminTest), "/admin/pedidos", false).Body.String(), "1x 2 a elección (promo): Classic (doble) + Cheddar · Classic (simple)")
 }
 
+// Una promo con bebidas: el cliente elige la hamburguesa y las bebidas (puede repetir), y no puede
+// agregarla hasta elegir todo.
+func TestPromo_ConBebidas(t *testing.T) {
+	tt := setupCliente(t)
+	ctx := context.Background()
+	n := tt.nav
+	pr, err := tt.q.CreatePromo(ctx, sqlc.CreatePromoParams{Nombre: "Combo", Precio: "18000", Cantidad: 1, Tamano: "simple", Dias: []int32{0, 1, 2, 3, 4, 5, 6}, Activa: true, CantidadBebidas: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tt.q.AddProductoAPromo(ctx, sqlc.AddProductoAPromoParams{PromoID: pr.ID, ProductoID: tt.classic.ID})
+	tt.q.AddProductoAPromo(ctx, sqlc.AddProductoAPromoParams{PromoID: pr.ID, ProductoID: tt.gaseosa.ID})
+	id, classic, gaseosa := idTexto(pr.ID), idTexto(tt.classic.ID), idTexto(tt.gaseosa.ID)
+
+	debeContener(t, "menú", n.pedir(http.MethodGet, "/menu", nil, false).Body.String(), "Elegí 1 hamburguesa simple entre Classic + 2 bebidas entre Gaseosa lata.")
+	body := n.pedir(http.MethodGet, "/promo/"+id, nil, false).Body.String()
+	debeContener(t, "promo vacía", body, "Elegí 1 hamburguesa simple y 2 bebidas. Podés repetir la misma.", "ELEGÍ TUS 2 BEBIDAS", "0 de 3", "Elegí 3 más para agregarla")
+
+	armar := func(f url.Values) string {
+		f.Set("promo", id)
+		return n.pedir(http.MethodPost, "/promo/"+id+"/armar", f, true).Body.String()
+	}
+	body = armar(url.Values{"accion": {"mas_bebida"}, "producto": {gaseosa}, "slot_0_producto": {classic}, "bebida_0": {gaseosa}})
+	debeContener(t, "todo elegido", body, "¡Listo! Ya elegiste todas", "3 de 3", `name="bebida_1" value="`+gaseosa+`"`,
+		"TU PROMO", "1 · Classic (simple)", "2 · Gaseosa lata", "3 · Gaseosa lata")
+	// Ya están las 2: otra más no entra.
+	body = armar(url.Values{"accion": {"mas_bebida"}, "producto": {gaseosa}, "bebida_0": {gaseosa}, "bebida_1": {gaseosa}})
+	if strings.Contains(body, "bebida_2") {
+		t.Error("no tendría que dejar sumar una tercera bebida")
+	}
+
+	// Sin las bebidas no se agrega; con todo, sí.
+	n.pedir(http.MethodPost, "/carrito/promo", url.Values{"promo": {id}, "slot_0_producto": {classic}}, false)
+	if strings.Contains(n.pedir(http.MethodGet, "/carrito", nil, false).Body.String(), "Combo · PROMO") {
+		t.Error("sin las bebidas no tendría que agregarse")
+	}
+	n.pedir(http.MethodPost, "/carrito/promo", url.Values{"promo": {id}, "slot_0_producto": {classic}, "bebida_0": {gaseosa}, "bebida_1": {gaseosa}}, false)
+	debeContener(t, "carrito", n.pedir(http.MethodGet, "/carrito", nil, false).Body.String(), "Combo · PROMO", "· Classic (simple)", "· Gaseosa lata", "$18.000")
+}
+
 // Un retiro: el local lo marca "listo para retirar" y el cliente lo ve en el seguimiento.
 func TestSeguimiento_RetiroListo(t *testing.T) {
 	tt := setupCliente(t)

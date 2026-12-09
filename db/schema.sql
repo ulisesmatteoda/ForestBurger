@@ -29,7 +29,13 @@ CREATE TABLE IF NOT EXISTS promo (
     activa BOOLEAN NOT NULL DEFAULT true
 );
 
--- Los productos que entran en cada promo (N a M). Si se borra el producto, sale de la promo.
+-- Además de las hamburguesas, la promo puede traer `cantidad_bebidas` bebidas (0 = sin bebida) que
+-- el cliente elige entre las bebidas de promo_producto (las de categoría 'bebida').
+ALTER TABLE promo ADD COLUMN IF NOT EXISTS cantidad_bebidas SMALLINT NOT NULL DEFAULT 0
+    CHECK (cantidad_bebidas BETWEEN 0 AND 10);
+
+-- Los productos que entran en cada promo (N a M): las hamburguesas y, si tiene, las bebidas. Si se
+-- borra el producto, sale de la promo.
 CREATE TABLE IF NOT EXISTS promo_producto (
     promo_id INTEGER NOT NULL REFERENCES promo(id) ON DELETE CASCADE,
     producto_id INTEGER NOT NULL REFERENCES producto(id) ON DELETE CASCADE,

@@ -57,7 +57,7 @@ func TestDatosPrueba_CargaUnaSolaVez(t *testing.T) {
 	}
 }
 
-// Las promos del Figma, con sus productos: una activa y una pausada.
+// Las promos del Figma, con sus productos (una activa y una pausada), y un combo con bebida.
 func TestDatosPrueba_Promos(t *testing.T) {
 	db := basetest.Abrir(t)
 	t.Setenv("DEV_DATOS_PRUEBA", "1")
@@ -67,10 +67,10 @@ func TestDatosPrueba_Promos(t *testing.T) {
 	}
 	q := sqlc.New(db)
 	lista, err := q.ListPromos(ctx)
-	if err != nil || len(lista) != 2 || !lista[0].Activa || lista[1].Activa {
-		t.Fatalf("promos = %+v, %v; quiero 2 (la primera activa, la segunda pausada)", lista, err)
+	if err != nil || len(lista) != 3 || !lista[0].Activa || lista[1].Activa || lista[2].CantidadBebidas != 1 {
+		t.Fatalf("promos = %+v, %v; quiero 3 (activa, pausada y el combo con 1 bebida)", lista, err)
 	}
-	for i, quiero := range []int{4, 2} {
+	for i, quiero := range []int{4, 2, 4} {
 		if ids, _ := q.ListProductosDePromo(ctx, lista[i].ID); len(ids) != quiero {
 			t.Errorf("%s tiene %d productos, quiero %d", lista[i].Nombre, len(ids), quiero)
 		}

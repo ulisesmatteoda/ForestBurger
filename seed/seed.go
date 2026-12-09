@@ -54,11 +54,14 @@ type promoSeed struct {
 	dias           []int32
 	productos      []string
 	activa         bool
+	bebidas        int16    // cuántas bebidas elige el cliente (0 = sin bebida)
+	conBebidas     []string // las bebidas que entran
 }
 
 var promosSeed = []promoSeed{
-	{"2 Smash por $26.000", "26000", 2, "simple", []int32{2, 3, 4, 5, 6, 0}, []string{"Big Forest", "Cheese Burger", "Classic", "Oklahoma"}, true},
-	{"Martes veggie", "13000", 1, "doble", []int32{2}, []string{"Not Cheese", "Not Classic"}, false},
+	{"2 Smash por $26.000", "26000", 2, "simple", []int32{2, 3, 4, 5, 6, 0}, []string{"Big Forest", "Cheese Burger", "Classic", "Oklahoma"}, true, 0, nil},
+	{"Martes veggie", "13000", 1, "doble", []int32{2}, []string{"Not Cheese", "Not Classic"}, false, 0, nil},
+	{"Combo con gaseosa", "17000", 1, "cliente", []int32{0, 1, 2, 3, 4, 5, 6}, []string{"Classic", "Cheese Burger"}, true, 1, []string{"Gaseosa lata", "Agua mineral"}},
 }
 
 type extraSeed struct {
@@ -158,11 +161,12 @@ func cargarPromos(ctx context.Context, q *sqlc.Queries) error {
 	for _, pr := range promosSeed {
 		creada, err := q.CreatePromo(ctx, sqlc.CreatePromoParams{
 			Nombre: pr.nombre, Precio: pr.precio, Cantidad: pr.cantidad, Tamano: pr.tamano, Dias: pr.dias, Activa: pr.activa,
+			CantidadBebidas: pr.bebidas,
 		})
 		if err != nil {
 			return err
 		}
-		for _, nombre := range pr.productos {
+		for _, nombre := range append(pr.productos, pr.conBebidas...) {
 			if err := q.AddProductoAPromo(ctx, sqlc.AddProductoAPromoParams{PromoID: creada.ID, ProductoID: ids[nombre]}); err != nil {
 				return err
 			}

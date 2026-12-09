@@ -15,6 +15,8 @@ var (
 	classic      = Producto{ID: 3, Nombre: "Classic", Simple: 14500 * peso, Doble: 16500 * peso}
 	oklahoma     = Producto{ID: 4, Nombre: "Oklahoma", Simple: 14500 * peso, Doble: 16500 * peso}
 	sinDoble     = Producto{ID: 5, Nombre: "Papas", Simple: 6500 * peso}
+	lata         = Producto{ID: 6, Nombre: "Gaseosa lata", Simple: 3500 * peso}
+	agua         = Producto{ID: 7, Nombre: "Agua mineral", Simple: 2500 * peso}
 )
 
 // La promo del Figma: 2 simples entre Big Forest, Cheese Burger, Classic y Oklahoma por $26.000.
@@ -55,6 +57,40 @@ func TestCalcular_MasCaraQuePorSeparado(t *testing.T) {
 	p.Productos = nil
 	if c := Calcular(p); c != (Cuentas{}) {
 		t.Errorf("sin productos no hay cuentas: %+v", c)
+	}
+}
+
+func TestCalcular_ConBebidas(t *testing.T) {
+	p := promoFigma()
+	p.CantidadBebidas = 2
+	p.Bebidas = []Producto{lata, agua}
+	// Hamburguesas 28.000 / 29.000, más 2 aguas (5.000) o 2 latas (7.000).
+	if c := Calcular(p); c.Min != 33000*peso || c.Max != 36000*peso || c.Ahorro != 10000*peso {
+		t.Errorf("cuentas = %+v; quiero 33.000 / 36.000 y ahorro hasta 10.000", c)
+	}
+	p.CantidadBebidas = 0 // sin cupo de bebidas, las marcadas no cuentan
+	if c := Calcular(p); c.Min != 28000*peso || c.Max != 29000*peso {
+		t.Errorf("sin bebidas: %+v", c)
+	}
+}
+
+func TestDescripcion_ConBebidas(t *testing.T) {
+	p := promoFigma()
+	p.CantidadBebidas = 2
+	p.Bebidas = []Producto{agua, lata}
+	quiero := "Elegí 2 hamburguesas simples entre Big Forest, Cheese Burger, Classic y Oklahoma + 2 bebidas entre Agua mineral y Gaseosa lata. Martes a domingo."
+	if got := Descripcion(p); got != quiero {
+		t.Errorf("Descripcion = %q\n quiero    %q", got, quiero)
+	}
+	if got := EncabezadoBebidas(p); got != "+ 2 bebidas entre:" {
+		t.Errorf("EncabezadoBebidas = %q", got)
+	}
+	combo := Promo{Cantidad: 1, Tamano: TamanoCliente, Dias: []int{2}, Productos: []Producto{classic}, CantidadBebidas: 1, Bebidas: []Producto{lata}}
+	if got := Descripcion(combo); got != "Elegí 1 Classic simple o doble + 1 Gaseosa lata. Solo martes." {
+		t.Errorf("Descripcion = %q", got)
+	}
+	if got := EncabezadoBebidas(promoFigma()); got != "" {
+		t.Errorf("sin bebidas, EncabezadoBebidas = %q", got)
 	}
 }
 
@@ -101,13 +137,15 @@ func TestValidar(t *testing.T) {
 		romper  func(p *Promo)
 		mensaje string
 	}{
-		"sin nombre":      {func(p *Promo) { p.Nombre = " " }, "Falta el nombre de la promo"},
-		"sin precio":      {func(p *Promo) { p.Precio = 0 }, "Poné el precio de la promo"},
-		"cantidad cero":   {func(p *Promo) { p.Cantidad = 0 }, "La cantidad tiene que ser de 1 a 10"},
-		"tamaño raro":     {func(p *Promo) { p.Tamano = "gigante" }, "Elegí el tamaño"},
-		"sin productos":   {func(p *Promo) { p.Productos = nil }, "Marcá al menos un producto que entre en la promo"},
-		"sin días":        {func(p *Promo) { p.Dias = nil }, "Elegí al menos un día"},
-		"doble sin doble": {func(p *Promo) { p.Tamano = TamanoDoble; p.Productos = append(p.Productos, sinDoble) }, "Papas no tiene doble"},
+		"sin nombre":         {func(p *Promo) { p.Nombre = " " }, "Falta el nombre de la promo"},
+		"sin precio":         {func(p *Promo) { p.Precio = 0 }, "Poné el precio de la promo"},
+		"cantidad cero":      {func(p *Promo) { p.Cantidad = 0 }, "La cantidad tiene que ser de 1 a 10"},
+		"tamaño raro":        {func(p *Promo) { p.Tamano = "gigante" }, "Elegí el tamaño"},
+		"sin productos":      {func(p *Promo) { p.Productos = nil }, "Marcá al menos un producto que entre en la promo"},
+		"sin días":           {func(p *Promo) { p.Dias = nil }, "Elegí al menos un día"},
+		"bebidas sin marcar": {func(p *Promo) { p.CantidadBebidas = 2 }, "Marcá al menos una bebida que entre en la promo"},
+		"muchas bebidas":     {func(p *Promo) { p.CantidadBebidas = 11; p.Bebidas = []Producto{lata} }, "Las bebidas tienen que ser de 0 a 10"},
+		"doble sin doble":    {func(p *Promo) { p.Tamano = TamanoDoble; p.Productos = append(p.Productos, sinDoble) }, "Papas no tiene doble"},
 	}
 	for nombre, c := range casos {
 		p := promoFigma()

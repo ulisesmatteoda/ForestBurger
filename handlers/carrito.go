@@ -37,9 +37,11 @@ type lineaCarrito struct {
 	Cantidad     int            `json:"c"`
 	Extras       []extraCarrito `json:"e,omitempty"`
 	Aclaraciones string         `json:"a,omitempty"`
-	// Una promo armada: cuál y las hamburguesas elegidas (Producto y Extras no se usan).
+	// Una promo armada: cuál, las hamburguesas elegidas y las bebidas (ids, ordenados; pueden
+	// repetirse). Producto y Extras no se usan.
 	Promo    int32            `json:"r,omitempty"`
 	Elegidas []elegidaCarrito `json:"s,omitempty"`
+	Bebidas  []int32          `json:"b,omitempty"`
 }
 
 // elegidaCarrito es una hamburguesa de una promo: cuál, el tamaño y sus extras (uno de cada uno).
@@ -184,7 +186,7 @@ func (c carrito) unidades() int {
 func mismoArmado(a, b lineaCarrito) bool {
 	if a.Promo != b.Promo || !slices.EqualFunc(a.Elegidas, b.Elegidas, func(x, y elegidaCarrito) bool {
 		return x.Producto == y.Producto && x.Tamano == y.Tamano && slices.Equal(x.Extras, y.Extras)
-	}) {
+	}) || !slices.Equal(a.Bebidas, b.Bebidas) {
 		return false
 	}
 	if a.Producto != b.Producto || a.Tamano != b.Tamano || a.Aclaraciones != b.Aclaraciones || len(a.Extras) != len(b.Extras) {
@@ -201,7 +203,7 @@ func mismoArmado(a, b lineaCarrito) bool {
 // nuevoItem pasa un renglón al formato de pedidos (para cotizarlo o crearlo).
 func (l lineaCarrito) nuevoItem() pedidos.NuevoItem {
 	if l.Promo != 0 {
-		np := &pedidos.NuevaPromo{PromoID: l.Promo}
+		np := &pedidos.NuevaPromo{PromoID: l.Promo, Bebidas: l.Bebidas}
 		for _, e := range l.Elegidas {
 			np.Elegidas = append(np.Elegidas, pedidos.Elegida{ProductoID: e.Producto, Tamano: e.Tamano, Extras: e.Extras})
 		}

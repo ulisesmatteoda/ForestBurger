@@ -247,11 +247,13 @@ Si el producto ya no existe (por ejemplo, lo borraron desde otra pestaña), la p
 ### Promos
 
 Una promo es "elegí **N** hamburguesas entre estas, de este tamaño, por **$X**": el cliente arma
-la suya. Se guarda en `promo` (nombre, precio, cantidad, tamaño, días, foto y si está activa) y
-en `promo_producto`, la tabla intermedia (N a M) con los productos que entran.
+la suya. Puede traer además **M bebidas** a elegir entre las que marques ("+ 2 bebidas entre
+Gaseosa y Agua"). Se guarda en `promo` (nombre, precio, cantidad, tamaño, cantidad de bebidas,
+días, foto y si está activa) y en `promo_producto`, la tabla intermedia (N a M) con los productos
+que entran: las hamburguesas y las bebidas, que se distinguen por la categoría `bebida`.
 
 - **Las tarjetas** muestran la foto, el nombre, el precio, qué se elige ("Elegí 2 hamburguesas
-  simples entre:" y los productos), los días ("Martes a domingo", "Solo martes", "Lun, Mié y
+  simples entre:" y los productos; si trae bebidas, "+ 2 bebidas entre:" y cuáles), los días ("Martes a domingo", "Solo martes", "Lun, Mié y
   Vie") y cuánto ahorra el cliente. El switch la **pausa** sin borrarla: deja de verse en el
   menú.
 - **El modal "Nueva promo"** tiene el formulario a la izquierda:
@@ -260,13 +262,15 @@ en `promo_producto`, la tabla intermedia (N a M) con los productos que entran.
   - cuántas elige el cliente (− n +);
   - tamaño: Simples, Dobles o El cliente elige;
   - los productos que entran (hamburguesas y veggies, con "Marcar todas");
+  - cuántas bebidas (− n +, 0 = sin bebida) y qué bebidas entran;
   - los días.
 
   A la derecha, **"Así lo ve el cliente"** y **las cuentas**.
 - **Las cuentas comparan la promo con pedir lo mismo por separado**, a precio de menú. Como el
   cliente puede repetir, se calcula así:
   - lo más barato es N veces la hamburguesa más barata, y lo más caro, N veces la más cara;
-  - con "El cliente elige", las baratas se cuentan en simple y las caras en doble.
+  - con "El cliente elige", las baratas se cuentan en simple y las caras en doble;
+  - con bebidas, se suman M veces la bebida más barata (o la más cara).
   - El "ahorro hasta" es lo más caro menos el precio de la promo.
   - Si la promo sale más cara que todo eso, avisa.
   - Las hace el paquete `promos`, con los precios de la base. Los de las tarjetas son los de

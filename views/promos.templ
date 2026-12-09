@@ -13,6 +13,9 @@ type PromoTarjeta struct {
 	Foto       string // "" si no tiene
 	Encabezado string // "Elegí 2 hamburguesas simples entre:"
 	Productos  []string
+	// EncabezadoBebidas: "+ 2 bebidas entre:"; "" si la promo no trae bebida.
+	EncabezadoBebidas string
+	Bebidas           []string
 	Dias       string // "Martes a domingo"
 	Ahorro     string // "3000.00"; "" si no ahorra nada
 	Activa     bool
@@ -27,6 +30,9 @@ type FormPromo struct {
 	Tamano     string  // simple, doble o cliente
 	Dias       [7]bool // por número de día: 0 = domingo … 6 = sábado
 	Elegibles  []ElegiblePromo
+	// CantidadBebidas: cuántas bebidas elige el cliente (0 = sin bebida). Bebidas: las que pueden entrar.
+	CantidadBebidas int
+	Bebidas         []ElegiblePromo
 	Foto       string // la foto guardada (edición); "" si no tiene
 	QuitarFoto bool
 	Error      string
@@ -37,7 +43,7 @@ type FormPromo struct {
 type ElegiblePromo struct {
 	ID          int32
 	Nombre      string
-	Grupo       string // HAMBURGUESAS o VEGGIE
+	Grupo       string // HAMBURGUESAS, VEGGIE o BEBIDAS
 	PorSeparado string // "14500.00": el precio en el tamaño de la promo
 	Marcado     bool
 	SinDoble    bool // la promo es de dobles y este no tiene: no se puede marcar
@@ -126,6 +132,14 @@ templ TarjetaPromo(t PromoTarjeta, nueva bool) {
 					<span class="tag">{ p }</span>
 				}
 			</div>
+			if t.EncabezadoBebidas != "" {
+				<p class="promo-texto">{ t.EncabezadoBebidas }</p>
+				<div class="promo-tags">
+					for _, b := range t.Bebidas {
+						<span class="tag">{ b }</span>
+					}
+				</div>
+			}
 			<p class="promo-dias">{ t.Dias }</p>
 			if t.Ahorro != "" {
 				<p class="promo-ahorro">Ahorran hasta { formatPrecio(t.Ahorro) }</p>
@@ -225,7 +239,7 @@ templ ModalPromo(f FormPromo) {
 					<div class="promo-fila promo-fila-cantidad">
 						<div class="campo">
 							<span class="campo-label">¿Cuántas elige el cliente?</span>
-							@stepperCantidad(f.Cantidad)
+							@stepperCantidad(f.Cantidad, "promo-cantidad", "cantidad", "paso", 1)
 						</div>
 						<fieldset class="campo" { recalcula("change", "#promo-elegibles,#promo-ayuda-tamano,#promo-conteo")... }>
 							<legend class="campo-label">Tamaño</legend>
@@ -242,6 +256,11 @@ templ ModalPromo(f FormPromo) {
 						<button type="button" class="boton-link" hx-vals='{"marcar":"todas"}' { recalcula("click", "#promo-elegibles,#promo-conteo")... }>Marcar todas</button>
 					</div>
 					@elegiblesPromo(f)
+					<div class="campo">
+						<span class="campo-label">¿Cuántas bebidas? (opcional)</span>
+						@stepperCantidad(f.CantidadBebidas, "promo-cantidad-bebidas", "cantidad_bebidas", "paso_bebidas", 0)
+					</div>
+					@elegiblesBebidas(f)
 					<fieldset class="campo" { recalcula("change", "")... }>
 						<legend class="campo-label">Qué días está</legend>
 						<div class="chips dias-promo">
@@ -268,14 +287,41 @@ templ ModalPromo(f FormPromo) {
 	}
 }
 
-// stepperCantidad es el − n + de cuántas elige el cliente. Cada botón pide el modal recalculado con
-// el paso y reemplaza el stepper y la vista previa.
-templ stepperCantidad(n int) {
-	<div id="promo-cantidad" class="stepper">
-		<input type="hidden" name="cantidad" value={ fmt.Sprint(n) }/>
-		<button type="button" class="stepper-boton" aria-label="Una menos" hx-vals='{"paso":"-1"}' disabled?={ n <= 1 } { recalcula("click", "#promo-cantidad")... }>−</button>
+// stepperCantidad es el − n + de cuántas hamburguesas (o bebidas) elige el cliente. Cada botón pide
+// el modal recalculado con el paso (campo paso) y reemplaza el stepper (id) y la vista previa. Las
+// bebidas recalculan también su lista, que se apaga en 0.
+templ stepperCantidad(n int, id, name, paso string, minimo int) {
+	<div id={ id } class="stepper">
+		<input type="hidden" name={ name } value={ fmt.Sprint(n) }/>
+		<button type="button" class="stepper-boton" aria-label="Una menos" hx-vals={ fmt.Sprintf(`{"%s":"-1"}`, paso) } disabled?={ n <= minimo } { recalcula("click", oobStepper(id))... }>−</button>
 		<span class="stepper-numero" aria-live="polite">{ fmt.Sprint(n) }</span>
-		<button type="button" class="stepper-boton mas" aria-label="Una más" hx-vals='{"paso":"1"}' disabled?={ n >= 10 } { recalcula("click", "#promo-cantidad")... }>+</button>
+		<button type="button" class="stepper-boton mas" aria-label="Una más" hx-vals={ fmt.Sprintf(`{"%s":"1"}`, paso) } disabled?={ n >= 10 } { recalcula("click", oobStepper(id))... }>+</button>
+	</div>
+}
+
+func oobStepper(id string) string {
+	if id == "promo-cantidad-bebidas" {
+		return "#" + id + ",#promo-bebidas"
+	}
+	return "#" + id
+}
+
+// elegiblesBebidas es la lista de bebidas que pueden entrar. Con 0 bebidas queda apagada (las
+// marcadas se conservan por si vuelve a subir, pero no se guardan).
+templ elegiblesBebidas(f FormPromo) {
+	<div id="promo-bebidas" class={ "elegibles", templ.KV("apagado", f.CantidadBebidas == 0) } { recalcula("change", "")... }>
+		if len(f.Bebidas) == 0 {
+			<p class="vacio">Todavía no hay bebidas cargadas.</p>
+		} else {
+			<div class="elegibles-grupo">QUÉ BEBIDAS ENTRAN</div>
+		}
+		for _, e := range f.Bebidas {
+			<label class="elegible">
+				<input type="checkbox" name="bebida" value={ fmt.Sprint(e.ID) } checked?={ e.Marcado }/>
+				<span class="elegible-nombre">{ e.Nombre }</span>
+				<span class="elegible-precio">{ formatPrecio(e.PorSeparado) } por separado</span>
+			</label>
+		}
 	</div>
 }
 
@@ -340,7 +386,7 @@ templ vistaPromo(v VistaPromo) {
 		<span class="carga-titulo">CUENTAS</span>
 		<div class="carga-cuentas promo-cuentas">
 			if !v.HayCuentas {
-				<p class="ayuda">Marcá los productos que entran y el precio para ver las cuentas.</p>
+				<p class="ayuda">Marcá los productos que entran (y las bebidas, si lleva) y el precio para ver las cuentas.</p>
 			} else {
 				<div class="linea-cuenta"><span>Por separado, si eligen las más baratas</span><strong>{ formatPrecio(v.Min) }</strong></div>
 				<div class="linea-cuenta"><span>Por separado, si eligen las más caras</span><strong>{ formatPrecio(v.Max) }</strong></div>
@@ -352,7 +398,7 @@ templ vistaPromo(v VistaPromo) {
 				}
 			}
 		</div>
-		<p class="ayuda">“Por separado” es lo que pagaría el cliente pidiendo esas mismas hamburguesas fuera de la promo, a precio de menú. Si la promo sale más cara, te avisamos acá.</p>
+		<p class="ayuda">“Por separado” es lo que pagaría el cliente pidiendo esas mismas hamburguesas (y bebidas) fuera de la promo, a precio de menú. Si la promo sale más cara, te avisamos acá.</p>
 	</div>
 }
 

@@ -842,3 +842,8 @@ fieldset.campo { margin: 0; padding: 0; border: 0; min-width: 0; }
 .tarjeta-push { margin-top: 24px; }
 .push-estado { margin: 0 0 14px; font-size: 14px; color: var(--fb-texto-secundario); }
 .push-botones { display: flex; flex-wrap: wrap; gap: 12px; }
+
+/* Promos con bebidas: el stepper de bebidas va solo en su fila (sin estirarse) y la lista de
+   bebidas se apaga cuando la promo no trae bebida. */
+#promo-cantidad-bebidas { align-self: flex-start; }
+#promo-bebidas.apagado { opacity: .5; }

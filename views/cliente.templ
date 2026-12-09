@@ -1,6 +1,9 @@
 package views
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // La web del cliente: inicio, menú, burger con extras, carrito, revisar y seguimiento. Pensada
 // para el celu (como el Figma, página "Pantallas"); en la compu queda centrada y angosta. Sin JS
@@ -28,7 +31,8 @@ type PromoMenu struct {
 }
 
 // VistaPromoArmar es "Armá tu promo": las hamburguesas que entran (con − n +), el avance, y cada
-// una de las elegidas con su tamaño (si es a elección) y sus extras.
+// una de las elegidas con su tamaño (si es a elección) y sus extras. Si la promo trae bebidas, las
+// bebidas que entran (también con − n +) y las elegidas (Bebidas, ids que viajan ocultos).
 type VistaPromoArmar struct {
 	ID                        int32
 	Nombre, Texto, Foto       string
@@ -37,6 +41,11 @@ type VistaPromoArmar struct {
 	ElegirTamano              bool
 	Opciones                  []OpcionPromo
 	Slots                     []SlotPromo
+	CantidadBebidas           int
+	BebidasElegidas           int
+	OpcionesBebida            []OpcionPromo
+	Bebidas                   []int32
+	NombresBebidas            []string // las elegidas, en el mismo orden que Bebidas (para TU PROMO)
 	ExtrasTotal, Total        string
 	Abierto                   bool
 }
@@ -523,6 +532,9 @@ templ FormPromoArmar(v VistaPromoArmar) {
 			<input type="hidden" name={ fmt.Sprintf("slot_%d_tamano", i) } value={ s.Tamano }/>
 			<input type="hidden" name={ fmt.Sprintf("slot_%d_extras", i) } value={ s.ExtrasIDs }/>
 		}
+		for i, b := range v.Bebidas {
+			<input type="hidden" name={ fmt.Sprintf("bebida_%d", i) } value={ fmt.Sprint(b) }/>
+		}
 		<div class="cli-foto">
 			if v.Foto != "" {
 				<img src={ templ.URL(v.Foto) } alt=""/>
@@ -535,14 +547,14 @@ templ FormPromoArmar(v VistaPromoArmar) {
 			<p class="cli-desc">{ v.Texto }</p>
 			<div class="cli-avance">
 				<div class="cli-avance-fila">
-					if v.Elegidas < v.Cantidad {
-						<span>Te falta { fmt.Sprint(v.Cantidad - v.Elegidas) }</span>
+					if v.listas() < v.necesarias() {
+						<span>Te falta { fmt.Sprint(v.necesarias() - v.listas()) }</span>
 					} else {
 						<span>¡Listo! Ya elegiste todas</span>
 					}
-					<strong>{ fmt.Sprint(v.Elegidas) } de { fmt.Sprint(v.Cantidad) }</strong>
+					<strong>{ fmt.Sprint(v.listas()) } de { fmt.Sprint(v.necesarias()) }</strong>
 				</div>
-				<div class="cli-avance-barra"><span style={ fmt.Sprintf("--avance: %d", v.Elegidas*100/max(v.Cantidad, 1)) }></span></div>
+				<div class="cli-avance-barra"><span style={ fmt.Sprintf("--avance: %d", v.listas()*100/max(v.necesarias(), 1)) }></span></div>
 			</div>
 			<div class="cli-grupo">
 				<span class="cli-grupo-titulo">ELEGÍ TUS HAMBURGUESAS</span>
@@ -569,7 +581,34 @@ templ FormPromoArmar(v VistaPromoArmar) {
 					</div>
 				}
 			</div>
-			if len(v.Slots) > 0 {
+			if v.CantidadBebidas > 0 {
+				<div class="cli-grupo">
+					<span class="cli-grupo-titulo">ELEGÍ { strings.ToUpper(bebidasTexto(v.CantidadBebidas)) }</span>
+					for _, o := range v.OpcionesBebida {
+						<div class={ "cli-extra", templ.KV("agotado", o.Agotado) }>
+							<div>
+								<strong>
+									{ o.Nombre }
+									if o.Cuantas > 0 {
+										<i class="cli-punto" aria-hidden="true"></i>
+									}
+								</strong>
+								<span>{ o.Descripcion }</span>
+							</div>
+							if o.Agotado {
+								<span class="cli-agotado">AGOTADO</span>
+							} else {
+								<div class="cli-stepper">
+									<button type="button" disabled?={ o.Cuantas == 0 } aria-label={ "Sacar una " + o.Nombre } { promoArma(v.ID, fmt.Sprintf(`{"accion":"menos_bebida","producto":"%d"}`, o.ID))... }>−</button>
+									<span>{ fmt.Sprint(o.Cuantas) }</span>
+									<button type="button" class="mas" disabled?={ v.BebidasElegidas >= v.CantidadBebidas } aria-label={ "Sumar una " + o.Nombre } { promoArma(v.ID, fmt.Sprintf(`{"accion":"mas_bebida","producto":"%d"}`, o.ID))... }>+</button>
+								</div>
+							}
+						</div>
+					}
+				</div>
+			}
+			if len(v.Slots) > 0 || len(v.NombresBebidas) > 0 {
 				<div class="cli-grupo">
 					<span class="cli-grupo-titulo">TU PROMO</span>
 					for i, s := range v.Slots {
@@ -601,19 +640,27 @@ templ FormPromoArmar(v VistaPromoArmar) {
 							}
 						</div>
 					}
+					for i, nombre := range v.NombresBebidas {
+						<div class="cli-slot">
+							<div class="cli-slot-cabecera">
+								<strong>{ fmt.Sprint(len(v.Slots) + i + 1) } · { nombre }</strong>
+								<span>Bebida</span>
+							</div>
+						</div>
+					}
 					<p class="cli-chico">Los extras se suman al precio de la promo. Si querés algo sin cebolla o algún cambio, contalo en las notas del carrito.</p>
 				</div>
 			}
 		</div>
 		if v.Abierto {
 			<div class="cli-barra-abajo">
-				<button type="submit" class="cli-boton cli-boton-pedido" disabled?={ v.Elegidas < v.Cantidad }>
+				<button type="submit" class="cli-boton cli-boton-pedido" disabled?={ v.listas() < v.necesarias() }>
 					<span>AGREGAR AL PEDIDO</span>
 					<span>{ formatPrecio(v.Total) }</span>
 				</button>
 				<p class="cli-chico cli-centro">
-					if v.Elegidas < v.Cantidad {
-						Elegí { fmt.Sprint(v.Cantidad - v.Elegidas) } más para agregarla
+					if v.listas() < v.necesarias() {
+						Elegí { fmt.Sprint(v.necesarias() - v.listas()) } más para agregarla
 					} else if v.ExtrasTotal != "" {
 						Promo { formatPrecio(v.Precio) } + extras { formatPrecio(v.ExtrasTotal) }
 					} else {
@@ -623,6 +670,18 @@ templ FormPromoArmar(v VistaPromoArmar) {
 			</div>
 		}
 	</form>
+}
+
+// necesarias es cuántas cosas hay que elegir (hamburguesas y bebidas); listas, cuántas van.
+func (v VistaPromoArmar) necesarias() int { return v.Cantidad + v.CantidadBebidas }
+func (v VistaPromoArmar) listas() int     { return v.Elegidas + v.BebidasElegidas }
+
+// bebidasTexto: "tu bebida", "tus 2 bebidas".
+func bebidasTexto(n int) string {
+	if n == 1 {
+		return "tu bebida"
+	}
+	return fmt.Sprintf("tus %d bebidas", n)
 }
 
 // ---------- 4 · Tu pedido ----------

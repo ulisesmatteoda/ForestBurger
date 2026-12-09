@@ -56,7 +56,7 @@ La fuente de verdad es **`db/schema.sql`**. Resumen:
 |---|---|
 | `producto` | El catálogo. Tiene precio simple y doble (opcional), foto, y `disponible` (false = agotado) |
 | `extra` | Los agregados con precio (cheddar, panceta…), con `disponible` |
-| `promo` y `promo_producto` | Las promos: precio, cuántas elige el cliente, tamaño, días (0 = domingo, como `time.Weekday`), foto, activa, y los productos que entran (N a M) |
+| `promo` y `promo_producto` | Las promos: precio, cuántas hamburguesas elige el cliente, tamaño, cuántas bebidas (`cantidad_bebidas`, 0 = sin bebida), días (0 = domingo, como `time.Weekday`), foto, activa, y los productos que entran (N a M; las bebidas se distinguen por la categoría `bebida`) |
 | `pedido` | Cliente, origen, entrega, pago, estado, cuentas (subtotal, descuento, envío, total), `token` de seguimiento y `visto_en` |
 | `item_pedido` | Las líneas del pedido, con sus aclaraciones. Una promo armada por el cliente es una línea con `promo_id` y lo elegido en `detalle` |
 | `item_pedido_extra` | Los extras de cada unidad de una línea |

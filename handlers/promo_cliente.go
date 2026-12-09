@@ -13,12 +13,14 @@ import (
 
 	sqlc "forestburger/db/sqlc"
 	"forestburger/pedidos"
+	"forestburger/promos"
 	"forestburger/views"
 )
 
 // "Armá tu promo" (Figma 2b y 2c): el cliente elige las hamburguesas de la promo (puede repetir),
-// el tamaño de cada una si la promo es a elección, y sus extras. Lo elegido viaja oculto en el form
-// (slot_N_producto, slot_N_tamano, slot_N_extras) y cada toque pide el form recalculado. Al
+// el tamaño de cada una si la promo es a elección, y sus extras; y, si la promo trae, sus bebidas
+// (también puede repetir). Lo elegido viaja oculto en el form (slot_N_producto, slot_N_tamano,
+// slot_N_extras y bebida_N) y cada toque pide el form recalculado. Al
 // agregarla, va al carrito como un renglón; el precio lo pone pedidos (el de la promo más los
 // extras).
 
@@ -26,7 +28,7 @@ const maxSlots = 10
 
 // PromoArmar: GET /promo/{id}
 func (a *API) PromoArmar(w http.ResponseWriter, r *http.Request) {
-	a.responderPromo(w, r, nil, false)
+	a.responderPromo(w, r, nil, nil, false)
 }
 
 // ArmarPromo: POST /promo/{id}/armar (accion: mas, menos, tamano, extra)
@@ -35,7 +37,7 @@ func (a *API) ArmarPromo(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Formulario inválido", http.StatusBadRequest)
 		return
 	}
-	a.responderPromo(w, r, slotsDeForm(r), true)
+	a.responderPromo(w, r, slotsDeForm(r), bebidasDeForm(r), true)
 }
 
 // AgregarPromo: POST /carrito/promo
@@ -47,7 +49,7 @@ func (a *API) AgregarPromo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := strconv.Atoi(r.FormValue("promo"))
-	l := lineaCarrito{Promo: int32(id), Tamano: pedidos.TamanoSimple, Cantidad: 1, Elegidas: slotsDeForm(r)}
+	l := lineaCarrito{Promo: int32(id), Tamano: pedidos.TamanoSimple, Cantidad: 1, Elegidas: slotsDeForm(r), Bebidas: bebidasDeForm(r)}
 	abierto, _, _, err := a.estadoLocal(ctx)
 	if err != nil {
 		http.Error(w, "No se pudo guardar", http.StatusInternalServerError)
@@ -61,9 +63,9 @@ func (a *API) AgregarPromo(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/menu", http.StatusSeeOther)
 }
 
-// responderPromo arma la pantalla. slots es lo elegido hasta ahora (nil al entrar); con armar,
-// se aplica la acción del botón tocado y se devuelve solo el form.
-func (a *API) responderPromo(w http.ResponseWriter, r *http.Request, slots []elegidaCarrito, armar bool) {
+// responderPromo arma la pantalla. slots y bebidas son lo elegido hasta ahora (nil al entrar); con
+// armar, se aplica la acción del botón tocado y se devuelve solo el form.
+func (a *API) responderPromo(w http.ResponseWriter, r *http.Request, slots []elegidaCarrito, bebidas []int32, armar bool) {
 	ctx := r.Context()
 	id, err := pathID(r)
 	if err != nil {
@@ -80,7 +82,7 @@ func (a *API) responderPromo(w http.ResponseWriter, r *http.Request, slots []ele
 		http.Error(w, "No se pudo cargar la promo", http.StatusInternalServerError)
 		return
 	}
-	opciones, extras, err := a.opcionesPromo(ctx, pr.ID)
+	opciones, opcionesBebida, extras, err := a.opcionesPromo(ctx, pr.ID)
 	if err != nil {
 		http.Error(w, "No se pudo cargar la promo", http.StatusInternalServerError)
 		return
@@ -91,9 +93,9 @@ func (a *API) responderPromo(w http.ResponseWriter, r *http.Request, slots []ele
 		return
 	}
 	if armar {
-		slots = aplicarAccionPromo(r, pr, slots, opciones, extras)
+		slots, bebidas = aplicarAccionPromo(r, pr, slots, bebidas, opciones, opcionesBebida, extras)
 	}
-	v := vistaPromo(pr, slots, opciones, extras)
+	v := vistaPromo(pr, slots, bebidas, opciones, opcionesBebida, extras)
 	v.Abierto = abierto
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if armar {
@@ -103,34 +105,54 @@ func (a *API) responderPromo(w http.ResponseWriter, r *http.Request, slots []ele
 	views.PromoArmarPage(v).Render(ctx, w)
 }
 
-// opcionesPromo trae las hamburguesas de la promo (por nombre) y los extras disponibles.
-func (a *API) opcionesPromo(ctx context.Context, promoID int32) ([]sqlc.Producto, []sqlc.Extra, error) {
+// opcionesPromo trae las hamburguesas y las bebidas de la promo (por nombre) y los extras
+// disponibles.
+func (a *API) opcionesPromo(ctx context.Context, promoID int32) (hamburguesas, bebidas []sqlc.Producto, extras []sqlc.Extra, err error) {
 	ids, err := a.q.ListProductosDePromo(ctx, promoID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	todos, err := a.q.ListProductos(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	var opciones []sqlc.Producto
 	for _, p := range todos {
-		if slices.Contains(ids, p.ID) {
-			opciones = append(opciones, p)
+		switch {
+		case !slices.Contains(ids, p.ID):
+		case p.Categoria == pedidos.CategoriaBebida:
+			bebidas = append(bebidas, p)
+		default:
+			hamburguesas = append(hamburguesas, p)
 		}
 	}
-	slices.SortFunc(opciones, func(x, y sqlc.Producto) int { return strings.Compare(x.Nombre, y.Nombre) })
+	porNombre := func(x, y sqlc.Producto) int { return strings.Compare(x.Nombre, y.Nombre) }
+	slices.SortFunc(hamburguesas, porNombre)
+	slices.SortFunc(bebidas, porNombre)
 	lista, err := a.q.ListExtras(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	var extras []sqlc.Extra
 	for _, e := range lista {
 		if e.Disponible {
 			extras = append(extras, e)
 		}
 	}
-	return opciones, extras, nil
+	return hamburguesas, bebidas, extras, nil
+}
+
+// bebidasDeForm lee las bebidas elegidas del form (bebida_0, bebida_1…), ordenadas: así la misma
+// combinación es el mismo renglón del carrito.
+func bebidasDeForm(r *http.Request) []int32 {
+	var bebidas []int32
+	for i := 0; i < maxSlots; i++ {
+		b, err := strconv.Atoi(r.FormValue(fmt.Sprintf("bebida_%d", i)))
+		if err != nil {
+			break
+		}
+		bebidas = append(bebidas, int32(b))
+	}
+	slices.Sort(bebidas)
+	return bebidas
 }
 
 // slotsDeForm lee las hamburguesas elegidas del form (slot_0_…, slot_1_…).
@@ -153,9 +175,9 @@ func slotsDeForm(r *http.Request) []elegidaCarrito {
 	return slots
 }
 
-// aplicarAccionPromo aplica el botón tocado: sumar o sacar una hamburguesa, cambiar el tamaño de
-// una (si la promo es a elección) o prender/apagar un extra.
-func aplicarAccionPromo(r *http.Request, pr sqlc.Promo, slots []elegidaCarrito, opciones []sqlc.Producto, extras []sqlc.Extra) []elegidaCarrito {
+// aplicarAccionPromo aplica el botón tocado: sumar o sacar una hamburguesa o una bebida, cambiar el
+// tamaño de una hamburguesa (si la promo es a elección) o prender/apagar un extra.
+func aplicarAccionPromo(r *http.Request, pr sqlc.Promo, slots []elegidaCarrito, bebidas []int32, opciones, opcionesBebida []sqlc.Producto, extras []sqlc.Extra) ([]elegidaCarrito, []int32) {
 	producto, _ := strconv.Atoi(r.FormValue("producto"))
 	i, _ := strconv.Atoi(r.FormValue("i"))
 	buscar := func(id int32) (sqlc.Producto, bool) {
@@ -167,6 +189,17 @@ func aplicarAccionPromo(r *http.Request, pr sqlc.Promo, slots []elegidaCarrito, 
 		return sqlc.Producto{}, false
 	}
 	switch r.FormValue("accion") {
+	case "mas_bebida":
+		for _, b := range opcionesBebida {
+			if b.ID == int32(producto) && b.Disponible && len(bebidas) < int(pr.CantidadBebidas) {
+				bebidas = append(bebidas, b.ID)
+				slices.Sort(bebidas)
+			}
+		}
+	case "menos_bebida":
+		if j := slices.Index(bebidas, int32(producto)); j >= 0 {
+			bebidas = slices.Delete(bebidas, j, j+1)
+		}
 	case "mas":
 		if p, ok := buscar(int32(producto)); ok && p.Disponible && len(slots) < int(pr.Cantidad) {
 			slots = append(slots, elegidaCarrito{Producto: p.ID, Tamano: tamanoInicial(pr)})
@@ -196,7 +229,7 @@ func aplicarAccionPromo(r *http.Request, pr sqlc.Promo, slots []elegidaCarrito, 
 			}
 		}
 	}
-	return slots
+	return slots, bebidas
 }
 
 // tamanoInicial: el de la promo, o simple si el cliente elige.
@@ -208,12 +241,24 @@ func tamanoInicial(pr sqlc.Promo) string {
 }
 
 // vistaPromo arma la pantalla con lo elegido: cuántas de cada una, cada hamburguesa con su tamaño
-// y extras, y el total (el precio de la promo más los extras).
-func vistaPromo(pr sqlc.Promo, slots []elegidaCarrito, opciones []sqlc.Producto, extras []sqlc.Extra) views.VistaPromoArmar {
+// y extras, las bebidas, y el total (el precio de la promo más los extras).
+func vistaPromo(pr sqlc.Promo, slots []elegidaCarrito, bebidas []int32, opciones, opcionesBebida []sqlc.Producto, extras []sqlc.Extra) views.VistaPromoArmar {
 	v := views.VistaPromoArmar{
 		ID: pr.ID, Nombre: pr.Nombre, Foto: pr.ImagenUrl.String, Precio: pr.Precio,
 		Cantidad: int(pr.Cantidad), Elegidas: len(slots), ElegirTamano: pr.Tamano == "cliente",
+		CantidadBebidas: int(pr.CantidadBebidas), BebidasElegidas: len(bebidas), Bebidas: bebidas,
 		Texto: textoArmarPromo(pr),
+	}
+	nombreBebida := map[int32]string{}
+	for _, b := range opcionesBebida {
+		nombreBebida[b.ID] = b.Nombre
+		v.OpcionesBebida = append(v.OpcionesBebida, views.OpcionPromo{ID: b.ID, Nombre: b.Nombre, Descripcion: b.Descripcion.String,
+			Cuantas: cuantasVeces(bebidas, b.ID), Agotado: !b.Disponible})
+	}
+	for _, id := range bebidas {
+		if nombre, ok := nombreBebida[id]; ok {
+			v.NombresBebidas = append(v.NombresBebidas, nombre)
+		}
 	}
 	porID := map[int32]sqlc.Producto{}
 	for _, o := range opciones {
@@ -259,24 +304,43 @@ func vistaPromo(pr sqlc.Promo, slots []elegidaCarrito, opciones []sqlc.Producto,
 	return v
 }
 
+func cuantasVeces(ids []int32, id int32) int {
+	n := 0
+	for _, x := range ids {
+		if x == id {
+			n++
+		}
+	}
+	return n
+}
+
 // textoArmarPromo: "Elegí 2 hamburguesas simples. Podés repetir la misma." / "Elegí 2
-// hamburguesas, simples o dobles: el precio es el mismo. Podés repetir la misma."
+// hamburguesas, simples o dobles, y 2 bebidas: el precio es el mismo. Podés repetir la misma."
 func textoArmarPromo(pr sqlc.Promo) string {
 	n := int(pr.Cantidad)
 	sust, tam := "hamburguesas", map[string]string{"simple": "simples", "doble": "dobles"}[pr.Tamano]
 	if n == 1 {
 		sust, tam = "hamburguesa", pr.Tamano
 	}
-	var t string
+	t := fmt.Sprintf("Elegí %d %s %s", n, sust, tam)
 	if pr.Tamano == "cliente" {
-		t = fmt.Sprintf("Elegí %d %s, simples o dobles: el precio es el mismo.", n, sust)
+		t = fmt.Sprintf("Elegí %d %s, simples o dobles", n, sust)
 		if n == 1 {
-			t = "Elegí 1 hamburguesa, simple o doble: el precio es el mismo."
+			t = "Elegí 1 hamburguesa, simple o doble"
 		}
-	} else {
-		t = fmt.Sprintf("Elegí %d %s %s.", n, sust, tam)
 	}
-	if n > 1 {
+	if nb := int(pr.CantidadBebidas); nb > 0 {
+		if pr.Tamano == "cliente" {
+			t += ","
+		}
+		t += " y " + promos.Bebidas(nb)
+	}
+	if pr.Tamano == "cliente" {
+		t += ": el precio es el mismo."
+	} else {
+		t += "."
+	}
+	if n > 1 || pr.CantidadBebidas > 1 {
 		t += " Podés repetir la misma."
 	}
 	return t

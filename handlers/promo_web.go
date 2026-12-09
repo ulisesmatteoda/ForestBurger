@@ -21,7 +21,8 @@ import (
 // tarjeta, el modal); sin htmx, la página entera o un redirect. Las cuentas y los textos los hace
 // el paquete promos.
 
-// Lo que entra en una promo: las hamburguesas y las veggies.
+// Lo que entra en el cupo de hamburguesas de una promo: las hamburguesas y las veggies. Las bebidas
+// (categoría pedidos.CategoriaBebida) van en su propio cupo.
 var gruposPromo = []struct{ categoria, grupo string }{{"hamburguesa", "HAMBURGUESAS"}, {"veggie", "VEGGIE"}}
 
 // Promos: GET /admin/promos
@@ -59,6 +60,7 @@ func (a *API) EditarPromo(w http.ResponseWriter, r *http.Request) {
 	f, err := a.armarFormPromo(r.Context(), formPromoDatos{
 		id: p.ID, nombre: p.Nombre, precio: precioSinCentavos(p.Precio), cantidad: int(p.Cantidad),
 		tamano: p.Tamano, dias: dias, productos: ids, foto: p.ImagenUrl.String,
+		cantidadBebidas: int(p.CantidadBebidas), bebidas: ids, // armarFormPromo separa por categoría
 	})
 	if err != nil {
 		http.Error(w, "No se pudieron cargar los productos", http.StatusInternalServerError)
@@ -79,6 +81,9 @@ func (a *API) VistaPromo(w http.ResponseWriter, r *http.Request) {
 	datos := datosDeFormPromo(r, 0)
 	if paso, err := strconv.Atoi(r.FormValue("paso")); err == nil {
 		datos.cantidad = min(max(datos.cantidad+paso, promos.CantidadMin), promos.CantidadMax)
+	}
+	if paso, err := strconv.Atoi(r.FormValue("paso_bebidas")); err == nil {
+		datos.cantidadBebidas = min(max(datos.cantidadBebidas+paso, 0), promos.CantidadMax)
 	}
 	datos.marcarTodas = r.FormValue("marcar") == "todas"
 	f, err := a.armarFormPromo(r.Context(), datos)
@@ -238,7 +243,8 @@ func (a *API) guardarPromoEnBase(ctx context.Context, id int32, p promos.Promo, 
 	if id == 0 {
 		creada, err := q.CreatePromo(ctx, sqlc.CreatePromoParams{
 			Nombre: p.Nombre, Precio: p.Precio.Texto(), Cantidad: int16(p.Cantidad), Tamano: p.Tamano, Dias: dias,
-			ImagenUrl: sql.NullString{String: nuevaFoto, Valid: nuevaFoto != ""}, Activa: true,
+			CantidadBebidas: int16(p.CantidadBebidas),
+			ImagenUrl:       sql.NullString{String: nuevaFoto, Valid: nuevaFoto != ""}, Activa: true,
 		})
 		if err != nil {
 			return 0, "", err
@@ -252,6 +258,7 @@ func (a *API) guardarPromoEnBase(ctx context.Context, id int32, p promos.Promo, 
 		anterior = previa.ImagenUrl.String
 		if _, err := q.UpdatePromo(ctx, sqlc.UpdatePromoParams{
 			ID: id, Nombre: p.Nombre, Precio: p.Precio.Texto(), Cantidad: int16(p.Cantidad), Tamano: p.Tamano, Dias: dias,
+			CantidadBebidas: int16(p.CantidadBebidas),
 		}); err != nil {
 			return 0, "", err
 		}
@@ -264,7 +271,7 @@ func (a *API) guardarPromoEnBase(ctx context.Context, id int32, p promos.Promo, 
 			return 0, "", err
 		}
 	}
-	for _, prod := range p.Productos {
+	for _, prod := range append(p.Productos, p.Bebidas...) {
 		if err := q.AddProductoAPromo(ctx, sqlc.AddProductoAPromoParams{PromoID: id, ProductoID: prod.ID}); err != nil {
 			return 0, "", err
 		}
@@ -312,16 +319,19 @@ func (a *API) errorModalPromo(w http.ResponseWriter, r *http.Request, datos form
 
 // formPromoDatos es lo que viene del form (o de la base, al editar), antes de armar la vista.
 type formPromoDatos struct {
-	id          int32
-	nombre      string
-	precio      string
-	cantidad    int
-	tamano      string
-	dias        []int
-	productos   []int32
-	foto        string // la guardada, solo para mostrarla
-	quitarFoto  bool
-	marcarTodas bool
+	id        int32
+	nombre    string
+	precio    string
+	cantidad  int
+	tamano    string
+	dias      []int
+	productos []int32
+	// cantidadBebidas es cuántas bebidas elige el cliente (0 = sin bebida); bebidas, las marcadas.
+	cantidadBebidas int
+	bebidas         []int32
+	foto            string // la guardada, solo para mostrarla
+	quitarFoto      bool
+	marcarTodas     bool
 }
 
 func datosDeFormPromo(r *http.Request, id int32) formPromoDatos {
@@ -334,6 +344,12 @@ func datosDeFormPromo(r *http.Request, id int32) formPromoDatos {
 		quitarFoto: r.FormValue("quitar_foto") == "1",
 	}
 	d.cantidad, _ = strconv.Atoi(r.FormValue("cantidad"))
+	d.cantidadBebidas, _ = strconv.Atoi(r.FormValue("cantidad_bebidas"))
+	for _, v := range r.Form["bebida"] {
+		if n, err := strconv.Atoi(v); err == nil {
+			d.bebidas = append(d.bebidas, int32(n))
+		}
+	}
 	for _, v := range r.Form["dia"] {
 		if n, err := strconv.Atoi(v); err == nil && n >= 0 && n <= 6 {
 			d.dias = append(d.dias, n)
@@ -350,7 +366,8 @@ func datosDeFormPromo(r *http.Request, id int32) formPromoDatos {
 // armarFormPromo arma el modal: la lista de productos que pueden entrar (con los marcados) y la
 // vista previa con las cuentas, con los precios actuales de la base.
 func (a *API) armarFormPromo(ctx context.Context, d formPromoDatos) (views.FormPromo, error) {
-	f := views.FormPromo{ID: d.id, Nombre: d.nombre, Precio: d.precio, Cantidad: d.cantidad, Tamano: d.tamano, Foto: d.foto, QuitarFoto: d.quitarFoto}
+	f := views.FormPromo{ID: d.id, Nombre: d.nombre, Precio: d.precio, Cantidad: d.cantidad, Tamano: d.tamano, Foto: d.foto, QuitarFoto: d.quitarFoto,
+		CantidadBebidas: d.cantidadBebidas}
 	for _, dia := range d.dias {
 		f.Dias[dia] = true
 	}
@@ -372,6 +389,12 @@ func (a *API) armarFormPromo(ctx context.Context, d formPromoDatos) (views.FormP
 			f.Elegibles = append(f.Elegibles, e)
 		}
 	}
+	for _, p := range productos {
+		if p.Categoria == pedidos.CategoriaBebida {
+			f.Bebidas = append(f.Bebidas, views.ElegiblePromo{ID: p.ID, Nombre: p.Nombre, Grupo: "BEBIDAS", PorSeparado: p.Precio,
+				Marcado: slices.Contains(d.bebidas, p.ID)})
+		}
+	}
 	f.Vista = vistaDePromo(f, productos)
 	return f, nil
 }
@@ -387,7 +410,7 @@ func vistaDePromo(f views.FormPromo, productos []sqlc.Producto) views.VistaPromo
 		v.Precio = p.Precio.Texto()
 	}
 	v.Descripcion = promos.Descripcion(p)
-	if err != nil || len(p.Productos) == 0 || p.Precio <= 0 {
+	if err != nil || len(p.Productos) == 0 || p.Precio <= 0 || (p.CantidadBebidas > 0 && len(p.Bebidas) == 0) {
 		return v
 	}
 	c := promos.Calcular(p)
@@ -405,7 +428,7 @@ func promoDeForm(f views.FormPromo) (promos.Promo, error) {
 }
 
 func promoDeFormCon(f views.FormPromo, productos []sqlc.Producto) (promos.Promo, error) {
-	p := promos.Promo{Nombre: f.Nombre, Cantidad: f.Cantidad, Tamano: f.Tamano}
+	p := promos.Promo{Nombre: f.Nombre, Cantidad: f.Cantidad, Tamano: f.Tamano, CantidadBebidas: f.CantidadBebidas}
 	for n, hay := range f.Dias {
 		if hay {
 			p.Dias = append(p.Dias, n)
@@ -427,6 +450,18 @@ func promoDeFormCon(f views.FormPromo, productos []sqlc.Producto) (promos.Promo,
 			return p, err
 		}
 		p.Productos = append(p.Productos, prod)
+	}
+	// Sin cupo de bebidas, las bebidas marcadas no entran (ni se guardan).
+	for _, e := range f.Bebidas {
+		if !e.Marcado || f.CantidadBebidas <= 0 {
+			continue
+		}
+		prod, err := productoDePromo(e, promos.TamanoSimple, productos)
+		if err != nil {
+			return p, err
+		}
+		prod.Doble = 0
+		p.Bebidas = append(p.Bebidas, prod)
 	}
 	return p, nil
 }
@@ -500,7 +535,7 @@ func (a *API) tarjetasPromos(ctx context.Context, lista []sqlc.Promo) ([]views.P
 	}
 	tarjetas := make([]views.PromoTarjeta, 0, len(lista))
 	for _, pr := range lista {
-		p := promos.Promo{Nombre: pr.Nombre, Cantidad: int(pr.Cantidad), Tamano: pr.Tamano}
+		p := promos.Promo{Nombre: pr.Nombre, Cantidad: int(pr.Cantidad), Tamano: pr.Tamano, CantidadBebidas: int(pr.CantidadBebidas)}
 		if p.Precio, err = pedidos.CentavosDe(pr.Precio); err != nil {
 			return nil, err
 		}
@@ -521,10 +556,18 @@ func (a *API) tarjetasPromos(ctx context.Context, lista []sqlc.Promo) ([]views.P
 					return nil, err
 				}
 			}
+			if f.Categoria == pedidos.CategoriaBebida {
+				if p.CantidadBebidas > 0 {
+					p.Bebidas = append(p.Bebidas, prod)
+					t.Bebidas = append(t.Bebidas, f.Nombre)
+				}
+				continue
+			}
 			p.Productos = append(p.Productos, prod)
 			t.Productos = append(t.Productos, f.Nombre)
 		}
 		t.Encabezado = promos.Encabezado(p)
+		t.EncabezadoBebidas = promos.EncabezadoBebidas(p)
 		t.Dias = promos.TextoDias(p.Dias)
 		if c := promos.Calcular(p); c.Ahorro > 0 && len(p.Productos) > 0 {
 			t.Ahorro = c.Ahorro.Texto()

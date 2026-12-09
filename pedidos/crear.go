@@ -80,11 +80,16 @@ type NuevoItem struct {
 	Promo *NuevaPromo
 }
 
-// NuevaPromo es una promo con las hamburguesas que eligió el cliente ("Armá tu promo").
+// NuevaPromo es una promo con las hamburguesas y las bebidas que eligió el cliente ("Armá tu
+// promo"). Bebidas son los ids de las bebidas elegidas (puede repetir).
 type NuevaPromo struct {
 	PromoID  int32
 	Elegidas []Elegida
+	Bebidas  []int32
 }
+
+// CategoriaBebida es la categoría de los productos que entran en el cupo de bebidas de una promo.
+const CategoriaBebida = "bebida"
 
 // Elegida es una hamburguesa de la promo: cuál, de qué tamaño y con qué extras (uno de cada uno).
 type Elegida struct {
@@ -341,7 +346,8 @@ func armarItems(ctx context.Context, q *sqlc.Queries, nuevos []NuevoItem) ([]ite
 
 // armarPromo valida la promo armada por el cliente y la cotiza: el precio fijo de la promo más los
 // extras de cada hamburguesa. Tiene que estar activa y ser de hoy, con la cantidad justa de
-// hamburguesas, todas de la promo, disponibles y del tamaño que dice la promo.
+// hamburguesas, todas de la promo, disponibles y del tamaño que dice la promo; y lo mismo con las
+// bebidas, si la promo trae.
 func armarPromo(ctx context.Context, q *sqlc.Queries, n NuevoItem) (itemArmado, Linea, error) {
 	np := n.Promo
 	pr, err := q.GetPromo(ctx, np.PromoID)
@@ -357,6 +363,9 @@ func armarPromo(ctx context.Context, q *sqlc.Queries, n NuevoItem) (itemArmado, 
 	}
 	if len(np.Elegidas) != int(pr.Cantidad) {
 		return itemArmado{}, Linea{}, invalido("en la promo %s se eligen %d hamburguesas", pr.Nombre, pr.Cantidad)
+	}
+	if len(np.Bebidas) != int(pr.CantidadBebidas) {
+		return itemArmado{}, Linea{}, invalido("en la promo %s se eligen %d bebidas", pr.Nombre, pr.CantidadBebidas)
 	}
 	entran, err := q.ListProductosDePromo(ctx, pr.ID)
 	if err != nil {
@@ -379,6 +388,9 @@ func armarPromo(ctx context.Context, q *sqlc.Queries, n NuevoItem) (itemArmado, 
 		prod, err := q.GetProducto(ctx, e.ProductoID)
 		if err != nil {
 			return itemArmado{}, Linea{}, err
+		}
+		if prod.Categoria == CategoriaBebida {
+			return itemArmado{}, Linea{}, invalido("%s va en las bebidas de la promo %s", prod.Nombre, pr.Nombre)
 		}
 		if !prod.Disponible {
 			return itemArmado{}, Linea{}, invalido("%s está agotado", prod.Nombre)
@@ -414,6 +426,22 @@ func armarPromo(ctx context.Context, q *sqlc.Queries, n NuevoItem) (itemArmado, 
 			parte += " + " + ext.Nombre
 		}
 		partes = append(partes, parte)
+	}
+	for _, id := range np.Bebidas {
+		if !slices.Contains(entran, id) {
+			return itemArmado{}, Linea{}, invalido("esa bebida no entra en la promo %s", pr.Nombre)
+		}
+		prod, err := q.GetProducto(ctx, id)
+		if err != nil {
+			return itemArmado{}, Linea{}, err
+		}
+		if prod.Categoria != CategoriaBebida {
+			return itemArmado{}, Linea{}, invalido("%s no es una bebida", prod.Nombre)
+		}
+		if !prod.Disponible {
+			return itemArmado{}, Linea{}, invalido("%s está agotado", prod.Nombre)
+		}
+		partes = append(partes, prod.Nombre)
 	}
 	it.item.Detalle = strings.Join(partes, " · ")
 	return it, linea, nil

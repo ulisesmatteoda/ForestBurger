@@ -6,7 +6,7 @@ SELECT * FROM promo WHERE id = $1;
 
 -- name: ListProductosEnPromos :many
 -- Los productos de todas las promos (para las tarjetas), con sus precios actuales.
-SELECT pp.promo_id, p.id, p.nombre, p.precio, p.precio_doble
+SELECT pp.promo_id, p.id, p.nombre, p.categoria, p.precio, p.precio_doble
 FROM promo_producto pp
 JOIN producto p ON p.id = pp.producto_id
 ORDER BY p.nombre;
@@ -15,13 +15,13 @@ ORDER BY p.nombre;
 SELECT producto_id FROM promo_producto WHERE promo_id = $1 ORDER BY producto_id;
 
 -- name: CreatePromo :one
-INSERT INTO promo (nombre, precio, cantidad, tamano, dias, imagen_url, activa)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+INSERT INTO promo (nombre, precio, cantidad, tamano, dias, imagen_url, activa, cantidad_bebidas)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 RETURNING *;
 
 -- name: UpdatePromo :one
 UPDATE promo
-SET nombre = $2, precio = $3, cantidad = $4, tamano = $5, dias = $6
+SET nombre = $2, precio = $3, cantidad = $4, tamano = $5, dias = $6, cantidad_bebidas = $7
 WHERE id = $1
 RETURNING *;
 
