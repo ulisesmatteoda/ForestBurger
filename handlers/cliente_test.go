@@ -223,8 +223,14 @@ func TestPedidoCompleto(t *testing.T) {
 
 	body = n.pedir(http.MethodGet, rec.Header().Get("Location"), nil, false).Body.String()
 	debeContener(t, "seguimiento", body, "Recibimos tu pedido", "Esta página se actualiza sola", "every 15s",
-		"PAGO POR TRANSFERENCIA", "forest.burger.mp", "Comprobante del pedido", "Classic · Simple", "Delivery · Av. Colón 1234 · Tocar timbre 2B",
-		"MANDANOS TU UBICACIÓN", "ENVIAR MI UBICACIÓN", "https://wa.me/5492236001122?text=Hola%2C+te+env%C3%ADo+mi+ubicaci%C3%B3n+para+el+pedido+%23"+idTexto(p.ID))
+		"PAGO Y UBICACIÓN", "forest.burger.mp", "Classic · Simple", "Delivery · Av. Colón 1234 · Tocar timbre 2B",
+		"MANDAR COMPROBANTE Y UBICACIÓN", "https://wa.me/5492236001122?text=Hola%2C+te+env%C3%ADo+el+comprobante+y+mi+ubicaci%C3%B3n+para+el+pedido+%23"+idTexto(p.ID))
+	// Delivery por transferencia: un solo link para el comprobante y la ubicación.
+	for _, no := range []string{"MANDANOS TU UBICACIÓN", "ENVIAR MI UBICACIÓN", "Comprobante del pedido"} {
+		if strings.Contains(body, no) {
+			t.Errorf("con transferencia y delivery va un solo mensaje, sobra %q", no)
+		}
+	}
 	// En el panel, el aviso de pedido nuevo.
 	mux := conSesion(n.mux, adminTest)
 	guardarAdminTest(t, tt.q)
@@ -390,6 +396,27 @@ func TestPromo_ConBebidas(t *testing.T) {
 	}
 	n.pedir(http.MethodPost, "/carrito/promo", url.Values{"promo": {id}, "slot_0_producto": {classic}, "bebida_0": {gaseosa}, "bebida_1": {gaseosa}}, false)
 	debeContener(t, "carrito", n.pedir(http.MethodGet, "/carrito", nil, false).Body.String(), "Combo · PROMO", "· Classic (simple)", "· Gaseosa lata", "$18.000")
+}
+
+// Retiro por transferencia: solo el comprobante, sin la ubicación.
+func TestSeguimiento_RetiroTransferencia(t *testing.T) {
+	tt := setupCliente(t)
+	ctx := context.Background()
+	if err := tt.q.UpdateAjustes(ctx, sqlc.UpdateAjustesParams{Whatsapp: "2236001122", AliasCbu: "forest.burger.mp", DeliveryActivo: true, CostoEnvio: "1500"}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := pedidos.Crear(ctx, tt.db, pedidos.NuevoPedido{Cliente: "Ulises", Origen: pedidos.OrigenWeb, Entrega: pedidos.EntregaRetiro, Pago: pedidos.PagoTransferencia,
+		Items: []pedidos.NuevoItem{{ProductoID: tt.classic.ID, Tamano: pedidos.TamanoSimple, Cantidad: 1}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := tt.nav.pedir(http.MethodGet, "/pedido/"+p.Token, nil, false).Body.String()
+	debeContener(t, "retiro con transferencia", body, "PAGO POR TRANSFERENCIA", "MANDAR COMPROBANTE", "Comprobante+del+pedido+%23"+idTexto(p.ID))
+	for _, no := range []string{"UBICACIÓN", "ubicaci%C3%B3n"} {
+		if strings.Contains(body, no) {
+			t.Errorf("un retiro no pide la ubicación, sobra %q", no)
+		}
+	}
 }
 
 // Un retiro: el local lo marca "listo para retirar" y el cliente lo ve en el seguimiento.

@@ -165,6 +165,7 @@ type VistaSeguimiento struct {
 	Entrega         string
 	Ayuda           string // wa.me al local
 	Ubicacion       string // wa.me al local con "Hola, te envío mi ubicación…" (solo delivery en curso)
+	ConUbicacion    bool   // delivery por transferencia: el comprobante y la ubicación van en un solo mensaje
 }
 
 // ---------- el documento ----------
@@ -885,7 +886,11 @@ templ SeguimientoPage(s VistaSeguimiento) {
 			@EstadoSeguimiento(s)
 			if s.Transferencia && s.Estado != "cancelado" {
 				<section class="cli-caja">
-					<h2>PAGO POR TRANSFERENCIA</h2>
+					if s.ConUbicacion {
+						<h2>PAGO Y UBICACIÓN</h2>
+					} else {
+						<h2>PAGO POR TRANSFERENCIA</h2>
+					}
 					<div class="cli-alias">
 						<div>
 							<span>Transferí { formatPrecio(s.Total) } al alias</span>
@@ -896,7 +901,11 @@ templ SeguimientoPage(s VistaSeguimiento) {
 						</div>
 						<button type="button" class="cli-boton cli-boton-secundario" data-copiar={ s.Alias }>COPIAR</button>
 					</div>
-					if s.Comprobante != "" {
+					if s.Comprobante != "" && s.ConUbicacion {
+						<p>Para confirmar tu pedido y que el delivery llegue sin vueltas, mandanos por WhatsApp el comprobante y tu ubicación.</p>
+						<a href={ templ.SafeURL(s.Comprobante) } class="cli-boton cli-boton-whatsapp" target="_blank" rel="noopener">MANDAR COMPROBANTE Y UBICACIÓN</a>
+						<p class="cli-chico">Abre WhatsApp con el mensaje ya escrito. Adjuntá la captura y tocá 📎 → Ubicación.</p>
+					} else if s.Comprobante != "" {
 						<a href={ templ.SafeURL(s.Comprobante) } class="cli-boton cli-boton-whatsapp" target="_blank" rel="noopener">MANDAR COMPROBANTE</a>
 						<p class="cli-chico">Abre WhatsApp con “Comprobante del pedido #{ fmt.Sprint(s.ID) }” ya escrito. Solo adjuntás la captura.</p>
 					}

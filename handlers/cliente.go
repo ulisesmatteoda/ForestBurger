@@ -755,7 +755,13 @@ func (a *API) vistaSeguimiento(r *http.Request) (views.VistaSeguimiento, error) 
 	s.Comprobante = linkWhatsApp(aj.Whatsapp, fmt.Sprintf("Comprobante del pedido #%d", p.ID))
 	s.Ayuda = linkWhatsApp(aj.Whatsapp, fmt.Sprintf("Hola, tengo una consulta por el pedido #%d", p.ID))
 	if p.Entrega == pedidos.EntregaDelivery && s.Activa {
-		s.Ubicacion = linkWhatsApp(aj.Whatsapp, fmt.Sprintf("Hola, te envío mi ubicación para el pedido #%d", p.ID))
+		if s.Transferencia {
+			// Un solo mensaje para el comprobante y la ubicación.
+			s.ConUbicacion = true
+			s.Comprobante = linkWhatsApp(aj.Whatsapp, fmt.Sprintf("Hola, te envío el comprobante y mi ubicación para el pedido #%d", p.ID))
+		} else {
+			s.Ubicacion = linkWhatsApp(aj.Whatsapp, fmt.Sprintf("Hola, te envío mi ubicación para el pedido #%d", p.ID))
+		}
 	}
 	if p.CostoEnvio != "0.00" {
 		s.Envio = p.CostoEnvio
