@@ -344,14 +344,31 @@ func (a *API) Revisar(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/carrito", http.StatusSeeOther)
 		return
 	}
-	v, err := a.vistaCarrito(w, r, c, d)
+	v, err := a.vistaRevision(w, r, c, d)
 	if err != nil {
 		http.Error(w, "No se pudo cargar el pedido", http.StatusInternalServerError)
 		return
 	}
+	if r.URL.Query().Get("cambio") == "1" {
+		v.Error = avisoPedidoCambiado
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	views.RevisarPage(v).Render(r.Context(), w)
 }
+
+// vistaRevision arma "Revisá tu pedido" con la huella y la clave de este intento de confirmación
+// (ver handlers/confirmacion.go). El total que se muestra viaja en el form: es el que se confirma.
+func (a *API) vistaRevision(w http.ResponseWriter, r *http.Request, c carrito, d datosCliente) (views.VistaCarrito, error) {
+	v, validas, err := a.vistaYCarrito(w, r, c, d)
+	if err != nil {
+		return v, err
+	}
+	v.Huella = huellaPedido(validas, d)
+	v.Clave = claveDeIntento(w, r, v.Huella)
+	return v, nil
+}
+
+const avisoPedidoCambiado = "Cambiaste tu pedido mientras lo revisabas: miralo de nuevo y confirmá."
 
 // maxPedidosPorHora es cuántos pedidos se aceptan desde una misma IP en una hora: frena a alguien
 // que manda pedidos falsos de a montones. Una familia o una oficina detrás de la misma conexión
@@ -365,7 +382,16 @@ const campoTrampa = "sitio_web"
 const errorMuchosPedidos = "Recibimos varios pedidos desde tu conexión en la última hora. Si necesitás hacer otro, escribinos por WhatsApp."
 
 // ConfirmarPedido: POST /pedido
-// Crea el pedido (pendiente, origen web), vacía el carrito y manda al seguimiento.
+// Crea el pedido (pendiente, origen web), vacía el carrito y manda al seguimiento. El orden importa
+// (ver handlers/confirmacion.go):
+//  1. honeypot;
+//  2. reintento: si este intento (clave + huella del form) ya tiene pedido, va a ese seguimiento,
+//     aunque el local haya cerrado después;
+//  3. pestaña vieja: si el carrito o los datos cambiaron desde la revisión, vuelve a revisar;
+//  4. los datos de entrada (nombre, teléfono, entrega, dirección, pago);
+//  5. límite por IP y Crear, que decide adentro de su transacción lo que depende del local
+//     (abierto, delivery, pedido mínimo), compara el total con el que vio el cliente y no deja
+//     entrar dos veces la misma clave.
 func (a *API) ConfirmarPedido(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	// El honeypot lleno es un bot: se descarta en silencio, sin decirle que lo detectamos.
@@ -374,81 +400,129 @@ func (a *API) ConfirmarPedido(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
+	clave, huella := r.PostFormValue("clave"), r.PostFormValue("huella")
+	if clave != "" && huella != "" {
+		p, err := a.q.GetPedidoPorClave(ctx, sql.NullString{String: claveGuardada(clave, huella), Valid: true})
+		if err == nil {
+			pedidoYaRecibido(w, r, p, clave, huella)
+			return
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			http.Error(w, "No se pudo mandar el pedido", http.StatusInternalServerError)
+			return
+		}
+	}
 	c, d := leerCarrito(r), leerDatos(r)
-	msg, err := a.validarPedido(ctx, c, d)
-	if err != nil {
-		http.Error(w, "No se pudo mandar el pedido", http.StatusInternalServerError)
+	if clave == "" || huella == "" || huella != huellaPedido(c, d) {
+		http.Redirect(w, r, "/carrito/revisar?cambio=1", http.StatusSeeOther)
 		return
 	}
-	if msg != "" {
+	if msg := validarDatos(c, d); msg != "" {
 		http.Redirect(w, r, "/carrito", http.StatusSeeOther)
 		return
 	}
 	claveIP := "ip:" + ipCliente(r)
 	if a.pedidosWeb.bloqueado(claveIP) {
-		a.revisarConError(w, r, c, d, errorMuchosPedidos, http.StatusTooManyRequests)
+		a.revisarConError(w, r, c, d, fijo(errorMuchosPedidos), http.StatusTooManyRequests)
 		return
+	}
+	// Si el total falta o no se entiende, cuenta como distinto: vuelve a revisión con el de ahora.
+	total, err := pedidos.CentavosDe(r.PostFormValue("total"))
+	if err != nil {
+		total = -1
 	}
 	n := pedidos.NuevoPedido{
 		Cliente: d.Nombre, Telefono: soloDigitos.ReplaceAllString(d.Telefono, ""), Origen: pedidos.OrigenWeb,
 		Entrega: d.Entrega, Direccion: d.Direccion, Pago: d.Pago, Notas: d.Notas,
+		Clave: claveGuardada(clave, huella), TotalEsperado: &total, ReglasWeb: true,
 	}
 	for _, l := range c.Lineas {
 		n.Items = append(n.Items, l.nuevoItem())
 	}
 	p, err := pedidos.Crear(ctx, a.db, n)
-	if errors.Is(err, pedidos.ErrPedidoInvalido) {
-		a.revisarConError(w, r, c, d, mensajeCliente(err), http.StatusOK)
+	switch {
+	case errors.Is(err, pedidos.ErrPedidoRepetido):
+		pedidoYaRecibido(w, r, p, clave, huella)
 		return
-	}
-	if err != nil {
+	case errors.Is(err, pedidos.ErrTotalCambio):
+		// El aviso usa el total de la página que se arma ahora, el mismo que viaja en el form: si
+		// el precio vuelve a cambiar mientras tanto, el mensaje y el botón siguen coincidiendo.
+		a.revisarConError(w, r, c, d, func(v views.VistaCarrito) string {
+			return "Mientras confirmabas cambió un precio: el total ahora es " + views.Precio(v.Total) + ". Revisalo y confirmá de nuevo."
+		}, http.StatusOK)
+		return
+	case errors.Is(err, pedidos.ErrPedidoInvalido):
+		a.revisarConError(w, r, c, d, fijo(mensajeCliente(err)), http.StatusOK)
+		return
+	case err != nil:
 		http.Error(w, "No se pudo mandar el pedido", http.StatusInternalServerError)
 		return
 	}
 	a.pedidosWeb.registrar(claveIP)
 	borrarCookie(w, cookieCarrito) // los datos quedan, para el próximo pedido
-	a.notificarPedidoNuevo(p)      // a los celus del local, si activaron las notificaciones
+	borrarCookie(w, cookieConfirmacion)
+	a.notificarPedidoNuevo(p) // a los celus del local, si activaron las notificaciones
 	http.Redirect(w, r, "/pedido/"+p.Token, http.StatusSeeOther)
 }
 
-// revisarConError vuelve a mostrar "Revisá tu pedido" con un mensaje para el cliente.
-func (a *API) revisarConError(w http.ResponseWriter, r *http.Request, c carrito, d datosCliente, msg string, status int) {
-	v, err := a.vistaCarrito(w, r, c, d)
+// revisarConError vuelve a mostrar "Revisá tu pedido" con un mensaje para el cliente. El mensaje
+// se arma con la vista ya calculada (por ejemplo, con su total).
+func (a *API) revisarConError(w http.ResponseWriter, r *http.Request, c carrito, d datosCliente, mensaje func(views.VistaCarrito) string, status int) {
+	v, err := a.vistaRevision(w, r, c, d)
 	if err != nil {
 		http.Error(w, "No se pudo mandar el pedido", http.StatusInternalServerError)
 		return
 	}
-	v.Error = msg
+	v.Error = mensaje(v)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	views.RevisarPage(v).Render(r.Context(), w)
 }
 
-// validarPedido revisa lo que hace falta para mandar el pedido. Devuelve el mensaje para el
-// cliente ("" si está todo bien); el error es solo de la base.
+// fijo es un mensaje que no depende de la vista.
+func fijo(msg string) func(views.VistaCarrito) string {
+	return func(views.VistaCarrito) string { return msg }
+}
+
+// validarDatos revisa los datos de entrada del pedido, los que no dependen del estado del local:
+// que haya algo, nombre, teléfono, entrega, dirección y forma de pago. Devuelve el mensaje para el
+// cliente ("" si está todo bien).
+func validarDatos(c carrito, d datosCliente) string {
+	telefono := soloDigitos.ReplaceAllString(d.Telefono, "")
+	switch {
+	case len(c.Lineas) == 0:
+		return "Tu pedido está vacío."
+	case strings.TrimSpace(d.Nombre) == "":
+		return "Falta tu nombre."
+	case len(telefono) < 8 || len(telefono) > 13:
+		return "Poné un teléfono con código de área (ej.: 223 555 1234)."
+	case d.Entrega != pedidos.EntregaDelivery && d.Entrega != pedidos.EntregaRetiro:
+		return "Elegí cómo lo recibís."
+	case d.Entrega == pedidos.EntregaDelivery && strings.TrimSpace(d.Direccion) == "":
+		return "Falta la dirección para el delivery."
+	case d.Pago != pedidos.PagoEfectivo && d.Pago != pedidos.PagoTransferencia:
+		return "Elegí la forma de pago."
+	}
+	return ""
+}
+
+// validarPedido revisa lo que hace falta para mandar el pedido: el estado del local y los datos
+// (validarDatos). Lo usan el carrito y la revisión para sus mensajes; al confirmar, lo que depende
+// del local lo decide pedidos.Crear dentro de su transacción. Devuelve el mensaje para el cliente
+// ("" si está todo bien); el error es solo de la base.
 func (a *API) validarPedido(ctx context.Context, c carrito, d datosCliente) (string, error) {
 	abierto, aj, _, err := a.estadoLocal(ctx)
 	if err != nil {
 		return "", err
 	}
-	telefono := soloDigitos.ReplaceAllString(d.Telefono, "")
-	switch {
-	case !abierto:
+	if !abierto {
 		return "Ahora estamos cerrados: no podemos tomar el pedido.", nil
-	case len(c.Lineas) == 0:
-		return "Tu pedido está vacío.", nil
-	case strings.TrimSpace(d.Nombre) == "":
-		return "Falta tu nombre.", nil
-	case len(telefono) < 8 || len(telefono) > 13:
-		return "Poné un teléfono con código de área (ej.: 223 555 1234).", nil
-	case d.Entrega != pedidos.EntregaDelivery && d.Entrega != pedidos.EntregaRetiro:
-		return "Elegí cómo lo recibís.", nil
-	case d.Entrega == pedidos.EntregaDelivery && !aj.DeliveryActivo:
+	}
+	if msg := validarDatos(c, d); msg != "" {
+		return msg, nil
+	}
+	if d.Entrega == pedidos.EntregaDelivery && !aj.DeliveryActivo {
 		return "Hoy no hacemos delivery: elegí retiro en el local.", nil
-	case d.Entrega == pedidos.EntregaDelivery && strings.TrimSpace(d.Direccion) == "":
-		return "Falta la dirección para el delivery.", nil
-	case d.Pago != pedidos.PagoEfectivo && d.Pago != pedidos.PagoTransferencia:
-		return "Elegí la forma de pago.", nil
 	}
 	// El pedido mínimo es sobre los productos (sin el envío).
 	if aj.PedidoMinimo.Valid {
@@ -489,10 +563,16 @@ func (a *API) responderFormCarrito(w http.ResponseWriter, r *http.Request, c car
 // vistaCarrito cotiza cada renglón con los precios de la base. Los que ya no se pueden pedir (se
 // agotó, se borró, un extra se apagó) se sacan del carrito con un aviso.
 func (a *API) vistaCarrito(w http.ResponseWriter, r *http.Request, c carrito, d datosCliente) (views.VistaCarrito, error) {
+	v, _, err := a.vistaYCarrito(w, r, c, d)
+	return v, err
+}
+
+// vistaYCarrito es vistaCarrito, y además devuelve el carrito depurado (el que queda en la cookie).
+func (a *API) vistaYCarrito(w http.ResponseWriter, r *http.Request, c carrito, d datosCliente) (views.VistaCarrito, carrito, error) {
 	ctx := r.Context()
 	abierto, aj, _, err := a.estadoLocal(ctx)
 	if err != nil {
-		return views.VistaCarrito{}, err
+		return views.VistaCarrito{}, c, err
 	}
 	v := views.VistaCarrito{Abierto: abierto, DeliveryActivo: aj.DeliveryActivo, Datos: views.DatosVista(d)}
 	if !aj.DeliveryActivo && v.Datos.Entrega == pedidos.EntregaDelivery {
@@ -500,18 +580,18 @@ func (a *API) vistaCarrito(w http.ResponseWriter, r *http.Request, c carrito, d 
 	}
 	validas, avisos, err := a.depurarCarrito(ctx, c)
 	if err != nil {
-		return v, err
+		return v, c, err
 	}
 	if len(avisos) > 0 {
 		guardarCarrito(w, validas)
 	}
 	v.Avisos = avisos
 	if len(validas.Lineas) == 0 {
-		return v, nil
+		return v, validas, nil
 	}
 	productos, err := a.q.ListProductos(ctx)
 	if err != nil {
-		return v, err
+		return v, c, err
 	}
 	conDoble := map[int32]bool{}
 	for _, p := range productos {
@@ -523,7 +603,7 @@ func (a *API) vistaCarrito(w http.ResponseWriter, r *http.Request, c carrito, d 
 	}
 	pres, err := pedidos.CalcularPresupuesto(ctx, a.db, n)
 	if err != nil {
-		return v, err
+		return v, c, err
 	}
 	for i, l := range pres.Lineas {
 		cl := views.CliLinea{Titulo: tituloLinea(l.Nombre, l.Tamano, conDoble[validas.Lineas[i].Producto]), Aclaraciones: l.Aclaraciones, Cantidad: l.Cantidad, Total: l.Total.Texto()}
@@ -540,7 +620,7 @@ func (a *API) vistaCarrito(w http.ResponseWriter, r *http.Request, c carrito, d 
 		v.Envio = pres.Cuentas.Envio.Texto()
 	}
 	v.Total = pres.Cuentas.Total.Texto()
-	return v, nil
+	return v, validas, nil
 }
 
 // depurarCarrito saca los renglones que ya no se pueden pedir, con un aviso por cada uno.

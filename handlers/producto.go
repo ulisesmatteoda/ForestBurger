@@ -195,7 +195,7 @@ func (a *API) updateProducto(w http.ResponseWriter, r *http.Request) {
 		quien la usa (cliente), tiene que mandar los precios entre comillas. Podemos sacar ese metodo y cambiar un par de lineas
 		en el sqlc.yaml, pero con los DTO's armados al inicio del archivo se arma la conversion de string a float64.
 	*/
-	p, err := a.q.UpdateProducto(r.Context(), sqlc.UpdateProductoParams{
+	p, err := a.q.UpdateProductoAPI(r.Context(), sqlc.UpdateProductoAPIParams{
 		ID:          id,
 		Nombre:      req.Nombre,
 		Categoria:   req.Categoria,

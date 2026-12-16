@@ -13,6 +13,9 @@ CREATE TABLE IF NOT EXISTS producto (
 -- schema sobre la base que haya): CREATE TABLE IF NOT EXISTS no la agrega, esto sí.
 ALTER TABLE producto ADD COLUMN IF NOT EXISTS imagen_url TEXT;
 ALTER TABLE producto ADD COLUMN IF NOT EXISTS disponible BOOLEAN NOT NULL DEFAULT true;
+-- version sube en cada edición desde el panel: si dos personas editan el mismo producto, el segundo
+-- guardado (con la versión vieja) no pisa al primero sin avisar.
+ALTER TABLE producto ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1;
 
 -- Las promos: el cliente elige `cantidad` hamburguesas entre los productos de promo_producto, del
 -- tamaño que diga la promo ('cliente': elige él, simple o doble), por un precio fijo. dias son los
@@ -115,6 +118,12 @@ CREATE INDEX IF NOT EXISTS pedido_creado_en ON pedido (creado_en);
 -- Los estados van en un CHECK con nombre, aparte, para poder cambiarlos en una base que ya existe
 -- (CREATE TABLE IF NOT EXISTS no toca una tabla que ya está). en_camino: un delivery que ya salió;
 -- listo: un retiro que ya se puede pasar a buscar.
+-- clave identifica un intento de confirmación desde la web (el mismo carrito con los mismos datos):
+-- un doble clic o un reintento manda la misma clave y el índice único no deja que entre dos veces.
+-- Los pedidos del panel (y los viejos) quedan en NULL.
+ALTER TABLE pedido ADD COLUMN IF NOT EXISTS clave TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS pedido_clave_unica ON pedido (clave);
+
 ALTER TABLE pedido DROP CONSTRAINT IF EXISTS pedido_estado_check;
 ALTER TABLE pedido ADD CONSTRAINT pedido_estado_check
     CHECK (estado IN ('pendiente', 'confirmado', 'en_camino', 'listo', 'entregado', 'cancelado'));

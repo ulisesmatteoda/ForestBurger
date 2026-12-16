@@ -143,7 +143,7 @@ func pedirYConfirmar(tt tiendaTest) *httptest.ResponseRecorder {
 	n := tt.nav
 	n.pedir(http.MethodPost, "/carrito/rapido", url.Values{"producto": {idTexto(tt.gaseosa.ID)}, "paso": {"1"}}, true)
 	n.pedir(http.MethodPost, "/carrito/revisar", url.Values{"nombre": {"Ulises"}, "telefono": {"223 555 1234"}, "entrega": {"retiro"}, "pago": {"efectivo"}}, false)
-	return n.pedir(http.MethodPost, "/pedido", url.Values{}, false)
+	return n.confirmar()
 }
 
 func contarPedidos(t *testing.T, tt tiendaTest) int {
@@ -176,8 +176,8 @@ func TestPedido_MaximoPorHoraPorIP(t *testing.T) {
 	}
 	// Desde otra conexión sí.
 	tt.nav.ip = "99.9.9.9"
-	if rec := tt.nav.pedir(http.MethodPost, "/pedido", url.Values{}, false); rec.Code != http.StatusSeeOther {
-		t.Errorf("otra IP: %d", rec.Code)
+	if rec := tt.nav.confirmar(); rec.Code != http.StatusSeeOther || !strings.HasPrefix(rec.Header().Get("Location"), "/pedido/") {
+		t.Errorf("otra IP: %d %s", rec.Code, rec.Header().Get("Location"))
 	}
 }
 

@@ -1,9 +1,13 @@
 -- name: CreatePedido :one
 INSERT INTO pedido (
     creado_en, cliente, telefono, origen, entrega, direccion, pago, notas, estado, demora_min,
-    subtotal, descuento_pct, descuento_motivo, descuento, costo_envio, total, token
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+    subtotal, descuento_pct, descuento_motivo, descuento, costo_envio, total, token, clave
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
 RETURNING *;
+
+-- name: GetPedidoPorClave :one
+-- Un reintento de la misma confirmación (ver pedido.clave en db/schema.sql).
+SELECT * FROM pedido WHERE clave = $1;
 
 -- name: CreateItemPedido :one
 INSERT INTO item_pedido (pedido_id, producto_id, nombre, tamano, cantidad, precio_unitario, aclaraciones, promo_id, detalle)

@@ -140,6 +140,8 @@ type VistaCarrito struct {
 	DeliveryActivo bool
 	Error          string
 	Barra          BarraPedido
+	// Solo en "Revisá tu pedido": el intento de confirmación (ver handlers/confirmacion.go).
+	Clave, Huella string
 }
 
 type PasoSeguimiento struct {
@@ -833,6 +835,11 @@ templ RevisarPage(c VistaCarrito) {
 			}
 		</main>
 		<form method="post" action="/pedido" class="cli-barra-abajo" hx-boost="false">
+			// Este intento de confirmación y el total que el cliente está viendo: con un doble clic
+			// o un reintento entra un solo pedido, y si un precio cambió vuelve acá con el aviso.
+			<input type="hidden" name="clave" value={ c.Clave }/>
+			<input type="hidden" name="huella" value={ c.Huella }/>
+			<input type="hidden" name="total" value={ c.Total }/>
 			// Honeypot: la persona no lo ve (está fuera de la pantalla) ni llega con Tab; un bot que
 			// completa todos los campos lo llena, y el pedido se descarta en silencio.
 			<div class="cli-trampa" aria-hidden="true">

@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"database/sql"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -563,7 +564,7 @@ func TestActualizarProducto_FilaConservaElFiltro(t *testing.T) {
 	p, id := crearParaEditar(t, q)
 
 	req := httptest.NewRequest(http.MethodPut, "/admin/productos/"+id, strings.NewReader(url.Values{
-		"nombre": {p.Nombre}, "categoria": {"hamburguesa"}, "precio": {"9000"},
+		"nombre": {p.Nombre}, "categoria": {"hamburguesa"}, "precio": {"9000"}, "version": {"1"},
 	}.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("HX-Request", "true")
@@ -699,6 +700,7 @@ func TestActualizarProducto_GuardaYDevuelveFila(t *testing.T) {
 	p, id := crearParaEditar(t, q)
 
 	rec := pedir(mux, http.MethodPut, "/admin/productos/"+id, url.Values{
+		"version":      {"1"},
 		"nombre":       {"Forest Triple"},
 		"categoria":    {"veggie"},
 		"precio":       {"11500"},
@@ -739,6 +741,7 @@ func TestActualizarProducto_PrecioDobleVacioLoBorra(t *testing.T) {
 	p, id := crearParaEditar(t, q)
 
 	rec := pedir(mux, http.MethodPut, "/admin/productos/"+id, url.Values{
+		"version":      {"1"},
 		"nombre":       {"Forest Clasica"},
 		"categoria":    {"hamburguesa"},
 		"precio":       {"9500"},
@@ -791,6 +794,7 @@ func TestActualizarProducto_Errores(t *testing.T) {
 			mux, q := setup(t)
 			p, id := crearParaEditar(t, q)
 
+			c.datos.Set("version", "1")
 			rec := pedir(mux, http.MethodPut, "/admin/productos/"+id, c.datos)
 
 			// 200 y la fila sigue en modo edición con el mensaje (HTMX no hace swap de los 4xx).
@@ -854,5 +858,53 @@ func TestCambiarDisponibleProducto_PideSesion(t *testing.T) {
 	mux, _ := setupSinSesion(t)
 	if rec := pedirExtra(mux, http.MethodPut, "/admin/productos/1/disponible", url.Values{}, true); rec.Header().Get("HX-Redirect") != "/login" {
 		t.Error("sin sesión tendría que mandar al login")
+	}
+}
+
+// Dos personas con la misma fila de edición abierta (versión 1): una cambia el precio, y después la
+// otra guarda la descripción. La segunda no pisa el precio: recibe el aviso con cómo quedó.
+func TestActualizarProducto_DosEdicionesALaVez(t *testing.T) {
+	mux, q := setup(t)
+	p, id := crearParaEditar(t, q)
+	base := url.Values{"version": {"1"}, "nombre": {p.Nombre}, "categoria": {p.Categoria}, "precio": {"9500"}, "descripcion": {"carne y cheddar"}}
+
+	precio := maps.Clone(base)
+	precio.Set("precio", "12000")
+	if rec := pedir(mux, http.MethodPut, "/admin/productos/"+id, precio); strings.Contains(rec.Body.String(), `role="alert"`) {
+		t.Fatalf("la primera edición tendría que guardar: %s", rec.Body.String())
+	}
+
+	descripcion := maps.Clone(base)
+	descripcion.Set("descripcion", "con salsa nueva")
+	body := pedir(mux, http.MethodPut, "/admin/productos/"+id, descripcion).Body.String()
+	for _, esperado := range []string{avisoEditadoPorOtro, `value="12000.00"`, `name="version" value="2"`} {
+		if !strings.Contains(body, esperado) {
+			t.Errorf("la fila no tiene %q", esperado)
+		}
+	}
+	guardado, _ := q.GetProducto(context.Background(), p.ID)
+	if guardado.Precio != "12000.00" || guardado.Descripcion.String != "carne y cheddar" || guardado.Version != 2 {
+		t.Errorf("el segundo guardado no tendría que pisar al primero: %+v", guardado)
+	}
+}
+
+// Sin versión, o con una que no se entiende, no se guarda: hay que recargar la edición.
+func TestActualizarProducto_SinVersionNoGuarda(t *testing.T) {
+	for _, version := range []string{"", "abc", "0"} {
+		t.Run("version="+version, func(t *testing.T) {
+			mux, q := setup(t)
+			p, id := crearParaEditar(t, q)
+			datos := url.Values{"nombre": {p.Nombre}, "categoria": {p.Categoria}, "precio": {"1"}}
+			if version != "" {
+				datos.Set("version", version)
+			}
+			body := pedir(mux, http.MethodPut, "/admin/productos/"+id, datos).Body.String()
+			if !strings.Contains(body, avisoEdicionVieja) {
+				t.Errorf("tendría que pedir recargar: %s", body)
+			}
+			if guardado, _ := q.GetProducto(context.Background(), p.ID); guardado.Precio != p.Precio {
+				t.Errorf("no tendría que guardar: precio %s", guardado.Precio)
+			}
+		})
 	}
 }

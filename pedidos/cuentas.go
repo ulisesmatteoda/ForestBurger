@@ -34,6 +34,26 @@ func (c Centavos) Texto() string {
 	return fmt.Sprintf("%s%d.%02d", signo, c/centavosPorPeso, c%centavosPorPeso)
 }
 
+// Pesos lo muestra como en la web: "$10.000", "$10.000,50".
+func (c Centavos) Pesos() string {
+	signo := ""
+	if c < 0 {
+		signo, c = "-", -c
+	}
+	entero := strconv.FormatInt(int64(c/centavosPorPeso), 10)
+	var b strings.Builder
+	for i, r := range entero {
+		if i > 0 && (len(entero)-i)%3 == 0 {
+			b.WriteByte('.')
+		}
+		b.WriteRune(r)
+	}
+	if resto := c % centavosPorPeso; resto > 0 {
+		return fmt.Sprintf("%s$%s,%02d", signo, b.String(), resto)
+	}
+	return signo + "$" + b.String()
+}
+
 // Linea es un ítem del pedido para las cuentas: cuántos, a qué precio, y los extras de cada unidad.
 type Linea struct {
 	Cantidad int

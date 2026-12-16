@@ -10,8 +10,17 @@ SELECT * FROM producto WHERE id = $1;
 SELECT * FROM producto ORDER BY categoria, nombre;
 
 -- name: UpdateProducto :one
+-- La edición del panel: solo guarda si nadie cambió el producto desde que se abrió el formulario
+-- (misma versión). Si no devuelve fila y el producto existe, alguien guardó antes.
 UPDATE producto
-SET nombre = $2, categoria = $3, precio = $4, precio_doble = $5, descripcion = $6
+SET nombre = $2, categoria = $3, precio = $4, precio_doble = $5, descripcion = $6, version = version + 1
+WHERE id = $1 AND version = $7
+RETURNING *;
+
+-- name: UpdateProductoAPI :one
+-- El PUT de la API REST reemplaza el producto entero (sin control de versión).
+UPDATE producto
+SET nombre = $2, categoria = $3, precio = $4, precio_doble = $5, descripcion = $6, version = version + 1
 WHERE id = $1
 RETURNING *;
 

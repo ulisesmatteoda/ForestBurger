@@ -54,10 +54,10 @@ La fuente de verdad es **`db/schema.sql`**. Resumen:
 
 | Tabla | Para qué |
 |---|---|
-| `producto` | El catálogo. Tiene precio simple y doble (opcional), foto, y `disponible` (false = agotado) |
+| `producto` | El catálogo. Tiene precio simple y doble (opcional), foto, `disponible` (false = agotado) y `version` (sube en cada edición del panel) |
 | `extra` | Los agregados con precio (cheddar, panceta…), con `disponible` |
 | `promo` y `promo_producto` | Las promos: precio, cuántas hamburguesas elige el cliente, tamaño, cuántas bebidas (`cantidad_bebidas`, 0 = sin bebida), días (0 = domingo, como `time.Weekday`), foto, activa, y los productos que entran (N a M; las bebidas se distinguen por la categoría `bebida`) |
-| `pedido` | Cliente, origen, entrega, pago, estado, cuentas (subtotal, descuento, envío, total), `token` de seguimiento y `visto_en` |
+| `pedido` | Cliente, origen, entrega, pago, estado, cuentas (subtotal, descuento, envío, total), `token` de seguimiento, `visto_en` y `clave` (el intento de confirmación de la web, único) |
 | `item_pedido` | Las líneas del pedido, con sus aclaraciones. Una promo armada por el cliente es una línea con `promo_id` y lo elegido en `detalle` |
 | `item_pedido_extra` | Los extras de cada unidad de una línea |
 | `pedido_evento` | El historial de estados |
@@ -74,6 +74,11 @@ La fuente de verdad es **`db/schema.sql`**. Resumen:
 - **Los estados son** pendiente, confirmado, en_camino (delivery), listo (retiro), entregado y cancelado. El cambio de estado es un `UPDATE ... WHERE estado = desde`, para que dos personas no pisen el cambio de la otra.
 - **Un pedido se graba en una transacción** (`pedidos.Crear`): el pedido, sus ítems, sus extras y el primer evento. Las cuentas que se ven mientras se arma salen del mismo código (`pedidos.CalcularPresupuesto`).
 - **Las fechas** se manejan con la zona de Argentina (`pedidos.Zona`).
+- **Concurrencia al confirmar un pedido de la web** (`handlers/confirmacion.go`, `pedidos.Crear`):
+  - "Revisá tu pedido" manda una `clave` (estable mientras el carrito y los datos no cambien; cookie `fb_confirmacion`), la `huella` del carrito y los datos, y el `total` que ve el cliente. `pedido.clave` es única: un doble clic, dos pestañas o un reintento dan un solo pedido y el mismo link. Un form de una pestaña vieja (otra huella) vuelve a revisión.
+  - Si el total ya no coincide, no se guarda: vuelve a revisión con el total nuevo para reconfirmar.
+  - Dentro de la transacción se leen ajustes, horarios (en ese orden, el mismo que usa el panel al guardar), productos, extras y promos con `FOR SHARE` (`db/queries/confirmacion.sql`), y ahí se deciden local abierto, delivery activo y pedido mínimo. Las vistas usan las lecturas comunes: navegar nunca espera al panel.
+- **Edición de un producto en el panel:** lleva la `version` oculta y es obligatoria. Si otra persona guardó antes, no se pisa: vuelve la fila con lo guardado y un aviso. La API REST (PUT) reemplaza sin control de versión.
 
 ## Problemas conocidos
 

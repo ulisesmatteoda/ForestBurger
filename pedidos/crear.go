@@ -11,6 +11,8 @@ import (
 	"time"
 
 	sqlc "forestburger/db/sqlc"
+
+	"github.com/lib/pq"
 )
 
 // Valores que se guardan en la base (los CHECK de db/schema.sql aceptan solo estos).
@@ -65,6 +67,17 @@ type NuevoPedido struct {
 	Estado    string
 	DemoraMin int
 	CreadoEn  time.Time
+
+	// Para los pedidos de la web (los pone ConfirmarPedido):
+	//   - Clave identifica el intento de confirmación (ver pedido.clave en db/schema.sql): con una
+	//     clave que ya tiene pedido, Crear devuelve ese pedido y ErrPedidoRepetido.
+	//   - TotalEsperado es el total que el cliente vio al confirmar: si los precios cambiaron y el
+	//     total no coincide, no guarda nada y devuelve ErrTotalCambio.
+	//   - ReglasWeb decide dentro de la transacción lo que depende del estado del local: abierto,
+	//     delivery activo y pedido mínimo.
+	Clave         string
+	TotalEsperado *Centavos
+	ReglasWeb     bool
 }
 
 // NuevoItem es un producto del pedido, con su tamaño, cuántos, los extras de cada unidad y lo que
@@ -107,16 +120,51 @@ type NuevoExtra struct {
 // la base.
 var ErrPedidoInvalido = errors.New("pedido inválido")
 
+// ErrPedidoRepetido: ya hay un pedido con esa clave (un doble clic o un reintento). Crear lo
+// devuelve junto con ese pedido, que es el que hay que mostrar.
+var ErrPedidoRepetido = errors.New("ese pedido ya se había recibido")
+
+// ErrTotalCambio: el total calculado con los precios de ahora no es el que vio el cliente. No se
+// guardó nada: hay que mostrarle el total nuevo y que vuelva a confirmar.
+var ErrTotalCambio = errors.New("el total cambió")
+
+// restriccionClave es el índice único de pedido.clave (db/schema.sql).
+const restriccionClave = "pedido_clave_unica"
+
 func invalido(formato string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrPedidoInvalido, fmt.Sprintf(formato, args...))
 }
 
 // Crear valida el pedido, toma los precios de la base, hace las cuentas y lo guarda con sus ítems,
-// sus extras y su historial, todo en una transacción.
+// sus extras y su historial, todo en una transacción. Adentro lee los ajustes, los horarios, los
+// productos, los extras y las promos con FOR SHARE (db/queries/confirmacion.sql): si el panel
+// cambia un precio, el stock o cierra el local mientras tanto, espera a que esto termine. Así el
+// pedido se guarda con lo que leyó, o ve el cambio y avisa.
 func Crear(ctx context.Context, db *sql.DB, n NuevoPedido) (sqlc.Pedido, error) {
 	if err := validar(&n); err != nil {
 		return sqlc.Pedido{}, err
 	}
+	if n.Clave != "" {
+		if p, err := sqlc.New(db).GetPedidoPorClave(ctx, nullTexto(n.Clave)); err == nil {
+			return p, ErrPedidoRepetido
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return sqlc.Pedido{}, err
+		}
+	}
+	p, err := crearEnTransaccion(ctx, db, n)
+	if n.Clave != "" && esClaveRepetida(err) {
+		// Otro envío con la misma clave se guardó mientras tanto: el índice único hizo esperar a
+		// este hasta que el otro terminó. Se devuelve ese pedido.
+		previo, errPrevio := sqlc.New(db).GetPedidoPorClave(ctx, nullTexto(n.Clave))
+		if errPrevio != nil {
+			return sqlc.Pedido{}, errPrevio
+		}
+		return previo, ErrPedidoRepetido
+	}
+	return p, err
+}
+
+func crearEnTransaccion(ctx context.Context, db *sql.DB, n NuevoPedido) (sqlc.Pedido, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return sqlc.Pedido{}, err
@@ -124,9 +172,32 @@ func Crear(ctx context.Context, db *sql.DB, n NuevoPedido) (sqlc.Pedido, error) 
 	defer tx.Rollback() // no hace nada si ya se hizo Commit
 	q := sqlc.New(db).WithTx(tx)
 
-	items, c, err := cotizar(ctx, q, n)
+	// Primero los ajustes y después los horarios: el mismo orden en que los guarda el panel.
+	aj, err := q.GetAjustesParaPedido(ctx)
 	if err != nil {
 		return sqlc.Pedido{}, err
+	}
+	if n.ReglasWeb {
+		if err := reglasDelLocal(ctx, q, aj, n); err != nil {
+			return sqlc.Pedido{}, err
+		}
+	}
+	items, c, err := cotizar(ctx, lectorBloqueante{q}, n, &aj)
+	if err != nil {
+		return sqlc.Pedido{}, err
+	}
+	if n.ReglasWeb && aj.PedidoMinimo.Valid {
+		// Sobre el subtotal recién calculado (sin el envío), con los precios bloqueados.
+		minimo, err := CentavosDe(aj.PedidoMinimo.String)
+		if err != nil {
+			return sqlc.Pedido{}, err
+		}
+		if c.Subtotal < minimo {
+			return sqlc.Pedido{}, invalido("el pedido mínimo es de %s", minimo.Pesos())
+		}
+	}
+	if n.TotalEsperado != nil && *n.TotalEsperado != c.Total {
+		return sqlc.Pedido{}, ErrTotalCambio
 	}
 
 	token, err := nuevoToken()
@@ -155,6 +226,7 @@ func Crear(ctx context.Context, db *sql.DB, n NuevoPedido) (sqlc.Pedido, error) 
 		CostoEnvio:      c.Envio.Texto(),
 		Total:           c.Total.Texto(),
 		Token:           token,
+		Clave:           nullTexto(n.Clave),
 	})
 	if err != nil {
 		return sqlc.Pedido{}, err
@@ -176,6 +248,36 @@ func Crear(ctx context.Context, db *sql.DB, n NuevoPedido) (sqlc.Pedido, error) 
 		return sqlc.Pedido{}, err
 	}
 	return p, tx.Commit()
+}
+
+// reglasDelLocal revisa, con los ajustes y los horarios bloqueados, lo que depende del estado del
+// local: que esté abierto y, si es delivery, que se esté haciendo delivery.
+func reglasDelLocal(ctx context.Context, q *sqlc.Queries, aj sqlc.Ajuste, n NuevoPedido) error {
+	filas, err := q.ListHorariosParaPedido(ctx)
+	if err != nil {
+		return err
+	}
+	horarios := make([]Horario, len(filas))
+	for i, h := range filas {
+		horarios[i] = Horario{Dia: int(h.Dia), Abierto: h.Abierto, Desde: h.Desde, Hasta: h.Hasta}
+	}
+	if !AbiertoAhora(aj.LocalAbierto, horarios, time.Now()) {
+		return invalido("ahora estamos cerrados: no podemos tomar el pedido")
+	}
+	if n.Entrega == EntregaDelivery && !aj.DeliveryActivo {
+		return invalido("hoy no hacemos delivery: elegí retiro en el local")
+	}
+	return nil
+}
+
+// esClaveRepetida dice si el error es el del índice único de pedido.clave.
+func esClaveRepetida(err error) bool {
+	var pqErr *pq.Error
+	return errors.As(err, &pqErr) && pqErr.Code == "23505" && pqErr.Constraint == restriccionClave
+}
+
+func nullTexto(s string) sql.NullString {
+	return sql.NullString{String: s, Valid: s != ""}
 }
 
 // validar revisa lo que no depende de la base y completa los valores por defecto.
@@ -244,18 +346,65 @@ func validarItems(items []NuevoItem) error {
 	return nil
 }
 
+// lector es de dónde salen los productos, los extras y las promos al cotizar: lectorComun para el
+// presupuesto y las vistas (no espera a nadie), lectorBloqueante dentro de la transacción de Crear.
+type lector interface {
+	producto(ctx context.Context, id int32) (sqlc.Producto, error)
+	extra(ctx context.Context, id int32) (sqlc.Extra, error)
+	promo(ctx context.Context, id int32) (sqlc.Promo, error)
+	productosDePromo(ctx context.Context, id int32) ([]int32, error)
+}
+
+type lectorComun struct{ q *sqlc.Queries }
+
+func (l lectorComun) producto(ctx context.Context, id int32) (sqlc.Producto, error) {
+	return l.q.GetProducto(ctx, id)
+}
+func (l lectorComun) extra(ctx context.Context, id int32) (sqlc.Extra, error) {
+	return l.q.GetExtra(ctx, id)
+}
+func (l lectorComun) promo(ctx context.Context, id int32) (sqlc.Promo, error) {
+	return l.q.GetPromo(ctx, id)
+}
+func (l lectorComun) productosDePromo(ctx context.Context, id int32) ([]int32, error) {
+	return l.q.ListProductosDePromo(ctx, id)
+}
+
+type lectorBloqueante struct{ q *sqlc.Queries }
+
+func (l lectorBloqueante) producto(ctx context.Context, id int32) (sqlc.Producto, error) {
+	return l.q.GetProductoParaPedido(ctx, id)
+}
+func (l lectorBloqueante) extra(ctx context.Context, id int32) (sqlc.Extra, error) {
+	return l.q.GetExtraParaPedido(ctx, id)
+}
+func (l lectorBloqueante) promo(ctx context.Context, id int32) (sqlc.Promo, error) {
+	return l.q.GetPromoParaPedido(ctx, id)
+}
+func (l lectorBloqueante) productosDePromo(ctx context.Context, id int32) ([]int32, error) {
+	return l.q.ListProductosDePromo(ctx, id)
+}
+
 // cotizar busca los precios en la base (productos, extras y el envío de Ajustes) y hace las
 // cuentas. Es lo mismo para el presupuesto que se ve al armar el pedido y para el que se guarda.
-func cotizar(ctx context.Context, q *sqlc.Queries, n NuevoPedido) ([]itemArmado, Cuentas, error) {
-	items, lineas, err := armarItems(ctx, q, n.Items)
+// aj son los ajustes ya leídos (en Crear, bloqueados); con nil los lee si hace falta.
+func cotizar(ctx context.Context, lec lector, n NuevoPedido, aj *sqlc.Ajuste) ([]itemArmado, Cuentas, error) {
+	items, lineas, err := armarItems(ctx, lec, n.Items)
 	if err != nil {
 		return nil, Cuentas{}, err
 	}
 	envio := Centavos(0)
 	if n.Entrega == EntregaDelivery {
-		aj, err := q.GetAjustes(ctx)
-		if err != nil {
-			return nil, Cuentas{}, err
+		if aj == nil {
+			comun, ok := lec.(lectorComun)
+			if !ok {
+				return nil, Cuentas{}, errors.New("cotizar: faltan los ajustes")
+			}
+			leidos, err := comun.q.GetAjustes(ctx)
+			if err != nil {
+				return nil, Cuentas{}, err
+			}
+			aj = &leidos
 		}
 		if envio, err = CentavosDe(aj.CostoEnvio); err != nil {
 			return nil, Cuentas{}, err
@@ -271,12 +420,12 @@ type itemArmado struct {
 }
 
 // armarItems busca cada producto y extra en la base y copia su nombre y su precio de ahora.
-func armarItems(ctx context.Context, q *sqlc.Queries, nuevos []NuevoItem) ([]itemArmado, []Linea, error) {
+func armarItems(ctx context.Context, lec lector, nuevos []NuevoItem) ([]itemArmado, []Linea, error) {
 	items := make([]itemArmado, 0, len(nuevos))
 	lineas := make([]Linea, 0, len(nuevos))
 	for _, n := range nuevos {
 		if n.Promo != nil {
-			it, linea, err := armarPromo(ctx, q, n)
+			it, linea, err := armarPromo(ctx, lec, n)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -284,9 +433,9 @@ func armarItems(ctx context.Context, q *sqlc.Queries, nuevos []NuevoItem) ([]ite
 			lineas = append(lineas, linea)
 			continue
 		}
-		prod, err := q.GetProducto(ctx, n.ProductoID)
+		prod, err := lec.producto(ctx, n.ProductoID)
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil, invalido("el producto %d no existe", n.ProductoID)
+			return nil, nil, invalido("uno de los productos ya no está en el menú")
 		}
 		if err != nil {
 			return nil, nil, err
@@ -316,9 +465,9 @@ func armarItems(ctx context.Context, q *sqlc.Queries, nuevos []NuevoItem) ([]ite
 		}}
 		linea := Linea{Cantidad: n.Cantidad, Precio: precio}
 		for _, ne := range n.Extras {
-			ext, err := q.GetExtra(ctx, ne.ExtraID)
+			ext, err := lec.extra(ctx, ne.ExtraID)
 			if errors.Is(err, sql.ErrNoRows) {
-				return nil, nil, invalido("el extra %d no existe", ne.ExtraID)
+				return nil, nil, invalido("uno de los extras ya no está disponible")
 			}
 			if err != nil {
 				return nil, nil, err
@@ -348,9 +497,9 @@ func armarItems(ctx context.Context, q *sqlc.Queries, nuevos []NuevoItem) ([]ite
 // extras de cada hamburguesa. Tiene que estar activa y ser de hoy, con la cantidad justa de
 // hamburguesas, todas de la promo, disponibles y del tamaño que dice la promo; y lo mismo con las
 // bebidas, si la promo trae.
-func armarPromo(ctx context.Context, q *sqlc.Queries, n NuevoItem) (itemArmado, Linea, error) {
+func armarPromo(ctx context.Context, lec lector, n NuevoItem) (itemArmado, Linea, error) {
 	np := n.Promo
-	pr, err := q.GetPromo(ctx, np.PromoID)
+	pr, err := lec.promo(ctx, np.PromoID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return itemArmado{}, Linea{}, invalido("esa promo ya no existe")
 	}
@@ -367,7 +516,7 @@ func armarPromo(ctx context.Context, q *sqlc.Queries, n NuevoItem) (itemArmado, 
 	if len(np.Bebidas) != int(pr.CantidadBebidas) {
 		return itemArmado{}, Linea{}, invalido("en la promo %s se eligen %d bebidas", pr.Nombre, pr.CantidadBebidas)
 	}
-	entran, err := q.ListProductosDePromo(ctx, pr.ID)
+	entran, err := lec.productosDePromo(ctx, pr.ID)
 	if err != nil {
 		return itemArmado{}, Linea{}, err
 	}
@@ -385,7 +534,10 @@ func armarPromo(ctx context.Context, q *sqlc.Queries, n NuevoItem) (itemArmado, 
 		if !slices.Contains(entran, e.ProductoID) {
 			return itemArmado{}, Linea{}, invalido("esa hamburguesa no entra en la promo %s", pr.Nombre)
 		}
-		prod, err := q.GetProducto(ctx, e.ProductoID)
+		prod, err := lec.producto(ctx, e.ProductoID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return itemArmado{}, Linea{}, invalido("uno de los productos de la promo ya no está en el menú")
+		}
 		if err != nil {
 			return itemArmado{}, Linea{}, err
 		}
@@ -407,7 +559,7 @@ func armarPromo(ctx context.Context, q *sqlc.Queries, n NuevoItem) (itemArmado, 
 		}
 		parte := fmt.Sprintf("%s (%s)", prod.Nombre, tamano)
 		for _, eid := range e.Extras {
-			ext, err := q.GetExtra(ctx, eid)
+			ext, err := lec.extra(ctx, eid)
 			if errors.Is(err, sql.ErrNoRows) || (err == nil && !ext.Disponible) {
 				return itemArmado{}, Linea{}, invalido("ese extra no está disponible")
 			}
@@ -431,7 +583,10 @@ func armarPromo(ctx context.Context, q *sqlc.Queries, n NuevoItem) (itemArmado, 
 		if !slices.Contains(entran, id) {
 			return itemArmado{}, Linea{}, invalido("esa bebida no entra en la promo %s", pr.Nombre)
 		}
-		prod, err := q.GetProducto(ctx, id)
+		prod, err := lec.producto(ctx, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return itemArmado{}, Linea{}, invalido("una de las bebidas de la promo ya no está en el menú")
+		}
 		if err != nil {
 			return itemArmado{}, Linea{}, err
 		}

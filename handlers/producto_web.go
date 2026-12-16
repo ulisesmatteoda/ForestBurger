@@ -181,6 +181,13 @@ func (a *API) ActualizarProducto(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	form := formDesdeRequest(r)
+	if form.Version == 0 {
+		// Sin versión no se sabe si alguien guardó antes: no se guarda (la versión sigue en 0, así
+		// que tampoco se puede guardar desde esta fila hasta recargar).
+		form.Error = avisoEdicionVieja
+		a.renderFilaEditar(w, r, id, form, fotoActual)
+		return
+	}
 
 	req, msg := armarRequest(form)
 	foto, msgFoto := leerFoto(r)
@@ -193,7 +200,8 @@ func (a *API) ActualizarProducto(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// UpdateProducto es :one, así que avisa con sql.ErrNoRows si el producto no existe.
+	// UpdateProducto es :one: sql.ErrNoRows si el producto no existe o si alguien lo guardó
+	// después de que se abrió esta edición (otra versión).
 	p, err := a.q.UpdateProducto(r.Context(), sqlc.UpdateProductoParams{
 		ID:          id,
 		Nombre:      req.Nombre,
@@ -201,9 +209,22 @@ func (a *API) ActualizarProducto(w http.ResponseWriter, r *http.Request) {
 		Precio:      req.precioStr(),
 		PrecioDoble: req.precioDobleNull(),
 		Descripcion: req.descripcionNull(),
+		Version:     form.Version,
 	})
 	if errors.Is(err, sql.ErrNoRows) {
-		noEncontrado(w, "producto")
+		actual, errActual := a.q.GetProducto(r.Context(), id)
+		if errors.Is(errActual, sql.ErrNoRows) {
+			noEncontrado(w, "producto")
+			return
+		}
+		if errActual != nil {
+			http.Error(w, "No se pudo cargar el producto", http.StatusInternalServerError)
+			return
+		}
+		// Otra persona guardó antes: se muestra cómo quedó (con su versión) en vez de pisarlo.
+		form := formDesdeProducto(actual)
+		form.Error = avisoEditadoPorOtro
+		a.renderFilaEditar(w, r, id, form, actual.ImagenUrl.String)
 		return
 	}
 	if err != nil {
@@ -340,8 +361,23 @@ func formDesdeRequest(r *http.Request) views.FormProducto {
 		Precio:      r.FormValue("precio"),
 		PrecioDoble: strings.TrimSpace(r.FormValue("precio_doble")),
 		Descripcion: strings.TrimSpace(r.FormValue("descripcion")),
+		Version:     versionDeForm(r),
 	}
 }
+
+// versionDeForm lee la versión oculta de la fila de edición; 0 si falta o no se entiende.
+func versionDeForm(r *http.Request) int32 {
+	v, err := strconv.ParseInt(r.FormValue("version"), 10, 32)
+	if err != nil || v < 1 {
+		return 0
+	}
+	return int32(v)
+}
+
+const (
+	avisoEdicionVieja   = "Esta edición quedó vieja: recargá la página y volvé a editar."
+	avisoEditadoPorOtro = "Mientras editabas, alguien más cambió este producto. Te mostramos cómo quedó: volvé a hacer tu cambio y guardá."
+)
 
 // armarRequest convierte el formulario (texto) en el mismo productoRequest que usa la API, así
 // se reutiliza la validación. Si algo está mal devuelve el mensaje para mostrarle al usuario.
@@ -369,7 +405,7 @@ func armarRequest(form views.FormProducto) (productoRequest, string) {
 
 // formDesdeProducto carga el formulario con los datos actuales de un producto.
 func formDesdeProducto(p sqlc.Producto) views.FormProducto {
-	f := views.FormProducto{Nombre: p.Nombre, Categoria: p.Categoria, Precio: p.Precio}
+	f := views.FormProducto{Nombre: p.Nombre, Categoria: p.Categoria, Precio: p.Precio, Version: p.Version}
 	if p.PrecioDoble.Valid {
 		f.PrecioDoble = p.PrecioDoble.String
 	}

@@ -155,6 +155,7 @@ templ filaProducto(p db.Producto, nuevo bool, categoria string) {
 templ ProductoFilaEditar(id int32, f FormProducto, foto string) {
     <tr class="fila-edicion">
         <td>
+            <input type="hidden" name="version" value={ fmt.Sprint(f.Version) }/>
             if f.Error != "" {
                 <p class="error" role="alert">{ f.Error }</p>
             }

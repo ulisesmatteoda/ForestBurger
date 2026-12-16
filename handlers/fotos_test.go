@@ -76,7 +76,8 @@ func archivosEn(t *testing.T, dir string) []string {
 	return nombres
 }
 
-var camposValidos = map[string]string{"nombre": "Forest Clásica", "categoria": "hamburguesa", "precio": "9500"}
+// version 1 es la de un producto recién creado (la edición la exige; el alta la ignora).
+var camposValidos = map[string]string{"nombre": "Forest Clásica", "categoria": "hamburguesa", "precio": "9500", "version": "1"}
 
 func TestAltaConFoto_GuardaArchivoYRuta(t *testing.T) {
 	mux, q, dir := setupFotos(t)

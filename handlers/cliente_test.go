@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -49,6 +50,27 @@ func (n *navegador) pedir(metodo, ruta string, form url.Values, htmx bool) *http
 		}
 	}
 	return rec
+}
+
+// camposConfirmar son los campos ocultos del botón CONFIRMAR PEDIDO de "Revisá tu pedido".
+var camposConfirmar = regexp.MustCompile(`name="(clave|huella|total)" value="([^"]*)"`)
+
+// formRevision abre "Revisá tu pedido" y devuelve lo que manda su botón CONFIRMAR PEDIDO (vacío si
+// la revisión no se puede abrir).
+func (n *navegador) formRevision() url.Values {
+	n.t.Helper()
+	f := url.Values{}
+	body := n.pedir(http.MethodGet, "/carrito/revisar", nil, false).Body.String()
+	for _, m := range camposConfirmar.FindAllStringSubmatch(body, -1) {
+		f.Set(m[1], m[2])
+	}
+	return f
+}
+
+// confirmar hace lo del navegador: abre la revisión y toca CONFIRMAR PEDIDO.
+func (n *navegador) confirmar() *httptest.ResponseRecorder {
+	n.t.Helper()
+	return n.pedir(http.MethodPost, "/pedido", n.formRevision(), false)
 }
 
 type tiendaTest struct {
@@ -180,7 +202,7 @@ func TestPedidoCompleto(t *testing.T) {
 	debeContener(t, "revisar", body, "REVISÁ TU PEDIDO", "Delivery · Av. Colón 1234", "Transferencia", "Tocar timbre 2B", "ahí también vas a ver el alias", "CONFIRMAR PEDIDO", "$24.000")
 
 	// Confirmar: el pedido entra pendiente, el carrito se vacía y va al seguimiento.
-	rec = n.pedir(http.MethodPost, "/pedido", url.Values{}, false)
+	rec = n.confirmar()
 	if rec.Code != http.StatusSeeOther || !strings.HasPrefix(rec.Header().Get("Location"), "/pedido/") {
 		t.Fatalf("confirmar = %d %s", rec.Code, rec.Header().Get("Location"))
 	}
@@ -224,9 +246,12 @@ func TestRevisar_Validaciones(t *testing.T) {
 
 	tt.q.SetLocalAbierto(context.Background(), false)
 	debeContener(t, "cerrado", n.pedir(http.MethodPost, "/carrito/revisar", datos, false).Body.String(), "Ahora estamos cerrados")
-	// Y no se puede saltear: confirmar con el local cerrado vuelve al carrito.
-	if rec := n.pedir(http.MethodPost, "/pedido", url.Values{}, false); rec.Header().Get("Location") != "/carrito" {
-		t.Errorf("confirmar cerrado tendría que volver al carrito, fue a %q", rec.Header().Get("Location"))
+	// Y no se puede saltear: confirmar con el local cerrado no crea el pedido.
+	if rec := n.confirmar(); strings.HasPrefix(rec.Header().Get("Location"), "/pedido/") {
+		t.Errorf("confirmar cerrado no tendría que ir al seguimiento, fue a %q", rec.Header().Get("Location"))
+	}
+	if c := contarPedidos(t, tt); c != 0 {
+		t.Errorf("con el local cerrado no tendría que guardar pedidos: %d", c)
 	}
 }
 
@@ -321,7 +346,7 @@ func TestPromo_ArmarYPedir(t *testing.T) {
 
 	// Pedirla y verla en el panel y en el seguimiento.
 	n.pedir(http.MethodPost, "/carrito/revisar", url.Values{"nombre": {"Ulises"}, "telefono": {"2235551234"}, "entrega": {"retiro"}, "pago": {"efectivo"}}, false)
-	rec := n.pedir(http.MethodPost, "/pedido", url.Values{}, false)
+	rec := n.confirmar()
 	debeContener(t, "seguimiento", n.pedir(http.MethodGet, rec.Header().Get("Location"), nil, false).Body.String(), "1x 2 a elección · PROMO", "Classic (doble) + Cheddar · Classic (simple)", "$30.000")
 	guardarAdminTest(t, tt.q)
 	debeContener(t, "panel", pedirPanel(conSesion(n.mux, adminTest), "/admin/pedidos", false).Body.String(), "1x 2 a elección (promo): Classic (doble) + Cheddar · Classic (simple)")

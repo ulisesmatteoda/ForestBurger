@@ -17,6 +17,9 @@ type FormProducto struct {
 	PrecioDoble string
 	Descripcion string
 	Error       string
+	// Version es la del producto cuando se abrió la edición (0 en un alta, o si hay que recargar).
+	// Viaja oculta: si alguien guardó antes, la versión ya no coincide y no se pisa.
+	Version int32
 }
 
 var categorias = []struct{ Valor, Label string }{

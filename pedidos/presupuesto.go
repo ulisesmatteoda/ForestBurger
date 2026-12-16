@@ -38,7 +38,7 @@ func CalcularPresupuesto(ctx context.Context, db *sql.DB, n NuevoPedido) (Presup
 	if err := validarItems(n.Items); err != nil {
 		return Presupuesto{}, err
 	}
-	items, c, err := cotizar(ctx, sqlc.New(db), n)
+	items, c, err := cotizar(ctx, lectorComun{sqlc.New(db)}, n, nil)
 	if err != nil {
 		return Presupuesto{}, err
 	}

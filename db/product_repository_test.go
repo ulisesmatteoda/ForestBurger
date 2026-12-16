@@ -80,6 +80,7 @@ func probarActualizarProducto(t *testing.T, queries *sqlc.Queries, ctx context.C
 	t.Helper()
 
 	actualizado, err := queries.UpdateProducto(ctx, sqlc.UpdateProductoParams{
+		Version:     versionActual(t, queries, ctx, id),
 		ID:          id,
 		Nombre:      "Hamburguesa Doble Queso",
 		Categoria:   "hamburguesa",
@@ -145,6 +146,7 @@ func TestUpdateProducto(t *testing.T) {
 
 	t.Run("Actualiza todos los campos incluido el precio doble", func(t *testing.T) {
 		actualizado, err := queries.UpdateProducto(ctx, sqlc.UpdateProductoParams{
+			Version:     versionActual(t, queries, ctx, prod.ID),
 			ID:          prod.ID,
 			Nombre:      "Hamburguesa Triple",
 			Categoria:   "veggie",
@@ -173,6 +175,7 @@ func TestUpdateProducto(t *testing.T) {
 
 	t.Run("Precio doble NULL lo borra", func(t *testing.T) {
 		actualizado, err := queries.UpdateProducto(ctx, sqlc.UpdateProductoParams{
+			Version:   versionActual(t, queries, ctx, prod.ID),
 			ID:        prod.ID,
 			Nombre:    "Hamburguesa Triple",
 			Categoria: "veggie",
@@ -189,6 +192,20 @@ func TestUpdateProducto(t *testing.T) {
 		}
 	})
 
+	t.Run("Con una versión vieja no guarda", func(t *testing.T) {
+		vieja := versionActual(t, queries, ctx, prod.ID)
+		if _, err := queries.UpdateProducto(ctx, sqlc.UpdateProductoParams{Version: vieja, ID: prod.ID, Nombre: "Primero", Categoria: "veggie", Precio: "12000.00"}); err != nil {
+			t.Fatal(err)
+		}
+		_, err := queries.UpdateProducto(ctx, sqlc.UpdateProductoParams{Version: vieja, ID: prod.ID, Nombre: "Segundo", Categoria: "veggie", Precio: "11000.00"})
+		if !errors.Is(err, sql.ErrNoRows) {
+			t.Errorf("con la versión vieja se esperaba sql.ErrNoRows y se obtuvo %v", err)
+		}
+		if obtenido, _ := queries.GetProducto(ctx, prod.ID); obtenido.Nombre != "Primero" || obtenido.Precio != "12000.00" || obtenido.Version != vieja+1 {
+			t.Errorf("el segundo guardado no tendría que pisar al primero: %+v", obtenido)
+		}
+	})
+
 	t.Run("Producto inexistente devuelve sql.ErrNoRows", func(t *testing.T) {
 		_, err := queries.UpdateProducto(ctx, sqlc.UpdateProductoParams{
 			ID:        -1,
@@ -200,4 +217,14 @@ func TestUpdateProducto(t *testing.T) {
 			t.Errorf("se esperaba sql.ErrNoRows y se obtuvo %v", err)
 		}
 	})
+}
+
+// versionActual es la versión guardada del producto: la que lleva un formulario recién abierto.
+func versionActual(t *testing.T, queries *sqlc.Queries, ctx context.Context, id int32) int32 {
+	t.Helper()
+	p, err := queries.GetProducto(ctx, id)
+	if err != nil {
+		t.Fatalf("Error al obtener producto: %v", err)
+	}
+	return p.Version
 }
