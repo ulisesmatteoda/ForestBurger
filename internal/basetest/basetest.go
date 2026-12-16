@@ -13,15 +13,19 @@ import (
 
 const baseDeTest = "postgres://usuario:password@localhost:5432/forestburger_test?sslmode=disable"
 
+// DSN es la conexión a la base de test: DATABASE_URL si está, o la de siempre.
+func DSN() string {
+	if dsn := os.Getenv("DATABASE_URL"); dsn != "" {
+		return dsn
+	}
+	return baseDeTest
+}
+
 // Abrir conecta con la base de test, borra los datos de todas las tablas y deja ajustes y horario
 // con sus valores de fábrica. La conexión se cierra sola al terminar el test.
 func Abrir(t *testing.T) *sql.DB {
 	t.Helper()
-	dsn := os.Getenv("DATABASE_URL")
-	if dsn == "" {
-		dsn = baseDeTest
-	}
-	db, err := sql.Open("postgres", dsn)
+	db, err := sql.Open("postgres", DSN())
 	if err != nil {
 		t.Fatalf("no se pudo abrir la base: %v", err)
 	}

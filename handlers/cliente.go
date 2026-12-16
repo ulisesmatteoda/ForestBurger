@@ -57,7 +57,7 @@ func (a *API) Inicio(w http.ResponseWriter, r *http.Request) {
 // Menu: GET /menu
 func (a *API) Menu(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	abierto, _, _, err := a.estadoLocal(ctx)
+	abierto, aj, _, err := a.estadoLocal(ctx)
 	if err != nil {
 		http.Error(w, "No se pudo cargar el menú", http.StatusInternalServerError)
 		return
@@ -84,7 +84,10 @@ func (a *API) Menu(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "No se pudo cargar el menú", http.StatusInternalServerError)
 		return
 	}
-	if m.Barra, err = a.barraPedido(ctx, c); err != nil {
+	// La barra se cotiza con los productos que ya se leyeron para el menú.
+	cot := pedidos.NuevoCotizador(a.db, &aj)
+	cot.PrecargarProductos(productos)
+	if m.Barra, err = barraPedido(ctx, cot, c); err != nil {
 		http.Error(w, "No se pudo cargar el menú", http.StatusInternalServerError)
 		return
 	}
@@ -93,8 +96,10 @@ func (a *API) Menu(w http.ResponseWriter, r *http.Request) {
 }
 
 // CambiarRapido: POST /carrito/rapido (producto, paso)
-// El − n + de las bebidas y los acompañamientos en el menú. Devuelve la fila y, por OOB, la barra
-// de abajo y el botón del carrito.
+// El − n + de las bebidas y los acompañamientos en el menú. Devuelve el número de la fila y, por
+// OOB, el detalle de la barra de abajo y el número del carrito: los botones y los links no se
+// reemplazan (ver views.FilaRapida). Si el producto se agotó o el local cerró, vuelve la fila
+// entera (sin botones).
 func (a *API) CambiarRapido(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if err := r.ParseForm(); err != nil {
@@ -106,30 +111,43 @@ func (a *API) CambiarRapido(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "producto inválido", http.StatusBadRequest)
 		return
 	}
-	p, err := a.q.GetProducto(ctx, int32(id))
-	if err != nil {
-		http.Error(w, "producto inválido", http.StatusBadRequest)
-		return
-	}
-	abierto, _, _, err := a.estadoLocal(ctx)
+	abierto, aj, _, err := a.estadoLocal(ctx)
 	if err != nil {
 		http.Error(w, "No se pudo guardar", http.StatusInternalServerError)
 		return
 	}
+	// Una consulta trae el producto tocado y los del carrito; otra, los extras del carrito.
 	c := leerCarrito(r)
-	if paso, _ := strconv.Atoi(r.FormValue("paso")); abierto && p.Disponible && (paso == 1 || paso == -1) {
+	cot := pedidos.NuevoCotizador(a.db, &aj)
+	if err := cot.Precargar(ctx, append(itemsDe(c), pedidos.NuevoItem{ProductoID: int32(id)})); err != nil {
+		http.Error(w, "No se pudo guardar", http.StatusInternalServerError)
+		return
+	}
+	p, err := cot.Producto(ctx, int32(id))
+	if err != nil {
+		http.Error(w, "producto inválido", http.StatusBadRequest)
+		return
+	}
+	sePuede := abierto && p.Disponible
+	if paso, _ := strconv.Atoi(r.FormValue("paso")); sePuede && (paso == 1 || paso == -1) {
 		c.cambiarSimple(p.ID, paso)
 		guardarCarrito(w, c)
 	}
-	barra, err := a.barraPedido(ctx, c)
+	barra, err := barraPedido(ctx, cot, c)
 	if err != nil {
 		http.Error(w, "No se pudo guardar", http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	views.FilaRapida(productoMenu(p, c), abierto).Render(ctx, w)
-	views.BarraPedidoAbajo(barra, true).Render(ctx, w)
-	views.BotonCarrito(barra, true).Render(ctx, w)
+	if sePuede {
+		views.CuentaRapida(p.ID, c.cantidadDe(p.ID)).Render(ctx, w)
+	} else {
+		w.Header().Set("HX-Retarget", fmt.Sprintf("#rapida-%d", p.ID))
+		w.Header().Set("HX-Reswap", "outerHTML")
+		views.FilaRapida(productoMenu(p, c), abierto).Render(ctx, w)
+	}
+	views.DetalleBarra(barra, true).Render(ctx, w)
+	views.CuentaCarrito(barra, true).Render(ctx, w)
 }
 
 // ---------- 3 · Burger con extras ----------
@@ -158,13 +176,13 @@ func (a *API) AgregarAlCarrito(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	l := lineaDeForm(r)
-	abierto, _, _, err := a.estadoLocal(ctx)
+	abierto, aj, _, err := a.estadoLocal(ctx)
 	if err != nil {
 		http.Error(w, "No se pudo guardar", http.StatusInternalServerError)
 		return
 	}
 	// Se cotiza antes de guardar: un producto agotado o un extra apagado no entra.
-	if _, err := pedidos.CalcularPresupuesto(ctx, a.db, pedidos.NuevoPedido{Items: []pedidos.NuevoItem{l.nuevoItem()}}); abierto && err == nil {
+	if _, err := cotizarUna(ctx, pedidos.NuevoCotizador(a.db, &aj), l); abierto && err == nil {
 		c := leerCarrito(r)
 		c.agregar(l)
 		guardarCarrito(w, c)
@@ -179,16 +197,18 @@ func (a *API) responderBurger(w http.ResponseWriter, r *http.Request, l lineaCar
 		http.NotFound(w, r)
 		return
 	}
-	p, err := a.q.GetProducto(ctx, id)
-	if errors.Is(err, sql.ErrNoRows) {
-		http.Redirect(w, r, "/menu", http.StatusSeeOther)
-		return
-	}
+	abierto, aj, _, err := a.estadoLocal(ctx)
 	if err != nil {
 		http.Error(w, "No se pudo cargar el producto", http.StatusInternalServerError)
 		return
 	}
-	abierto, _, _, err := a.estadoLocal(ctx)
+	// El producto y la lista de extras se leen una vez: el precio se calcula con lo mismo.
+	cot := pedidos.NuevoCotizador(a.db, &aj)
+	p, err := cot.Producto(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		http.Redirect(w, r, "/menu", http.StatusSeeOther)
+		return
+	}
 	if err != nil {
 		http.Error(w, "No se pudo cargar el producto", http.StatusInternalServerError)
 		return
@@ -198,6 +218,7 @@ func (a *API) responderBurger(w http.ResponseWriter, r *http.Request, l lineaCar
 		http.Error(w, "No se pudo cargar el producto", http.StatusInternalServerError)
 		return
 	}
+	cot.PrecargarExtras(extras)
 	l.Producto = p.ID
 	if !p.PrecioDoble.Valid {
 		l.Tamano = pedidos.TamanoSimple
@@ -226,7 +247,7 @@ func (a *API) responderBurger(w http.ResponseWriter, r *http.Request, l lineaCar
 	l.Extras = slices.DeleteFunc(l.Extras, func(e extraCarrito) bool {
 		return !slices.ContainsFunc(b.Extras, func(eb views.ExtraBurger) bool { return eb.ID == e.ID })
 	})
-	if pres, err := pedidos.CalcularPresupuesto(ctx, a.db, pedidos.NuevoPedido{Items: []pedidos.NuevoItem{l.nuevoItem()}}); err == nil {
+	if pres, err := cotizarUna(ctx, cot, l); err == nil {
 		b.Total = pres.Cuentas.Total.Texto()
 	} else {
 		b.Abierto = false // agotado: se ve, pero no se puede agregar
@@ -518,6 +539,7 @@ func (a *API) validarPedido(ctx context.Context, c carrito, d datosCliente) (str
 	if !abierto {
 		return "Ahora estamos cerrados: no podemos tomar el pedido.", nil
 	}
+	cot := pedidos.NuevoCotizador(a.db, &aj)
 	if msg := validarDatos(c, d); msg != "" {
 		return msg, nil
 	}
@@ -527,11 +549,11 @@ func (a *API) validarPedido(ctx context.Context, c carrito, d datosCliente) (str
 	// El pedido mínimo es sobre los productos (sin el envío).
 	if aj.PedidoMinimo.Valid {
 		minimo, _ := pedidos.CentavosDe(aj.PedidoMinimo.String)
-		items := make([]pedidos.NuevoItem, len(c.Lineas))
-		for i, l := range c.Lineas {
-			items[i] = l.nuevoItem()
+		items := itemsDe(c)
+		if err := cot.Precargar(ctx, items); err != nil {
+			return "", err
 		}
-		pres, err := pedidos.CalcularPresupuesto(ctx, a.db, pedidos.NuevoPedido{Items: items})
+		pres, err := cot.Presupuesto(ctx, pedidos.NuevoPedido{Items: items})
 		if errors.Is(err, pedidos.ErrPedidoInvalido) {
 			return mensajeCliente(err), nil
 		}
@@ -568,6 +590,8 @@ func (a *API) vistaCarrito(w http.ResponseWriter, r *http.Request, c carrito, d 
 }
 
 // vistaYCarrito es vistaCarrito, y además devuelve el carrito depurado (el que queda en la cookie).
+// Lee los ajustes y los horarios, y los productos y extras del carrito de un saque: depurar y
+// cotizar el total se hace con eso, en memoria.
 func (a *API) vistaYCarrito(w http.ResponseWriter, r *http.Request, c carrito, d datosCliente) (views.VistaCarrito, carrito, error) {
 	ctx := r.Context()
 	abierto, aj, _, err := a.estadoLocal(ctx)
@@ -578,7 +602,11 @@ func (a *API) vistaYCarrito(w http.ResponseWriter, r *http.Request, c carrito, d
 	if !aj.DeliveryActivo && v.Datos.Entrega == pedidos.EntregaDelivery {
 		v.Datos.Entrega = pedidos.EntregaRetiro
 	}
-	validas, avisos, err := a.depurarCarrito(ctx, c)
+	cot := pedidos.NuevoCotizador(a.db, &aj)
+	if err := cot.Precargar(ctx, itemsDe(c)); err != nil {
+		return v, c, err
+	}
+	validas, avisos, err := depurarCarrito(ctx, cot, c)
 	if err != nil {
 		return v, c, err
 	}
@@ -589,24 +617,18 @@ func (a *API) vistaYCarrito(w http.ResponseWriter, r *http.Request, c carrito, d
 	if len(validas.Lineas) == 0 {
 		return v, validas, nil
 	}
-	productos, err := a.q.ListProductos(ctx)
-	if err != nil {
-		return v, c, err
-	}
-	conDoble := map[int32]bool{}
-	for _, p := range productos {
-		conDoble[p.ID] = p.PrecioDoble.Valid
-	}
-	n := pedidos.NuevoPedido{Entrega: v.Datos.Entrega}
-	for _, l := range validas.Lineas {
-		n.Items = append(n.Items, l.nuevoItem())
-	}
-	pres, err := pedidos.CalcularPresupuesto(ctx, a.db, n)
+	pres, err := cot.Presupuesto(ctx, pedidos.NuevoPedido{Entrega: v.Datos.Entrega, Items: itemsDe(validas)})
 	if err != nil {
 		return v, c, err
 	}
 	for i, l := range pres.Lineas {
-		cl := views.CliLinea{Titulo: tituloLinea(l.Nombre, l.Tamano, conDoble[validas.Lineas[i].Producto]), Aclaraciones: l.Aclaraciones, Cantidad: l.Cantidad, Total: l.Total.Texto()}
+		tieneDoble := false
+		if validas.Lineas[i].Promo == 0 {
+			if p, err := cot.Producto(ctx, validas.Lineas[i].Producto); err == nil { // ya está en memoria
+				tieneDoble = p.PrecioDoble.Valid
+			}
+		}
+		cl := views.CliLinea{Titulo: tituloLinea(l.Nombre, l.Tamano, tieneDoble), Aclaraciones: l.Aclaraciones, Cantidad: l.Cantidad, Total: l.Total.Texto()}
 		if l.EsPromo {
 			cl.Titulo, cl.Detalle = l.Nombre+" · PROMO", detallePromo(l.Detalle)
 		} else {
@@ -623,12 +645,31 @@ func (a *API) vistaYCarrito(w http.ResponseWriter, r *http.Request, c carrito, d
 	return v, validas, nil
 }
 
-// depurarCarrito saca los renglones que ya no se pueden pedir, con un aviso por cada uno.
-func (a *API) depurarCarrito(ctx context.Context, c carrito) (carrito, []string, error) {
+// itemsDe pasa los renglones del carrito al formato de pedidos.
+func itemsDe(c carrito) []pedidos.NuevoItem {
+	items := make([]pedidos.NuevoItem, len(c.Lineas))
+	for i, l := range c.Lineas {
+		items[i] = l.nuevoItem()
+	}
+	return items
+}
+
+// cotizarUna cotiza un solo renglón (para ver si se puede pedir y cuánto sale).
+func cotizarUna(ctx context.Context, cot *pedidos.Cotizador, l lineaCarrito) (pedidos.Presupuesto, error) {
+	items := []pedidos.NuevoItem{l.nuevoItem()}
+	if err := cot.Precargar(ctx, items); err != nil {
+		return pedidos.Presupuesto{}, err
+	}
+	return cot.Presupuesto(ctx, pedidos.NuevoPedido{Items: items})
+}
+
+// depurarCarrito saca los renglones que ya no se pueden pedir, con un aviso por cada uno. Cotiza
+// cada renglón con lo que el cotizador ya tiene en memoria.
+func depurarCarrito(ctx context.Context, cot *pedidos.Cotizador, c carrito) (carrito, []string, error) {
 	var validas carrito
 	var avisos []string
 	for _, l := range c.Lineas {
-		_, err := pedidos.CalcularPresupuesto(ctx, a.db, pedidos.NuevoPedido{Items: []pedidos.NuevoItem{l.nuevoItem()}})
+		_, err := cotizarUna(ctx, cot, l)
 		switch {
 		case errors.Is(err, pedidos.ErrPedidoInvalido):
 			avisos = append(avisos, "Sacamos algo de tu pedido: "+mensajeCliente(err)+".")
@@ -642,16 +683,15 @@ func (a *API) depurarCarrito(ctx context.Context, c carrito) (carrito, []string,
 }
 
 // barraPedido es "N productos · $total" (sin el envío) para el menú.
-func (a *API) barraPedido(ctx context.Context, c carrito) (views.BarraPedido, error) {
-	validas, _, err := a.depurarCarrito(ctx, c)
+func barraPedido(ctx context.Context, cot *pedidos.Cotizador, c carrito) (views.BarraPedido, error) {
+	if err := cot.Precargar(ctx, itemsDe(c)); err != nil {
+		return views.BarraPedido{}, err
+	}
+	validas, _, err := depurarCarrito(ctx, cot, c)
 	if err != nil || len(validas.Lineas) == 0 {
 		return views.BarraPedido{}, err
 	}
-	n := pedidos.NuevoPedido{}
-	for _, l := range validas.Lineas {
-		n.Items = append(n.Items, l.nuevoItem())
-	}
-	pres, err := pedidos.CalcularPresupuesto(ctx, a.db, n)
+	pres, err := cot.Presupuesto(ctx, pedidos.NuevoPedido{Items: itemsDe(validas)})
 	if err != nil {
 		return views.BarraPedido{}, err
 	}
@@ -702,16 +742,37 @@ func (a *API) Seguimiento(w http.ResponseWriter, r *http.Request) {
 	views.SeguimientoPage(s).Render(r.Context(), w)
 }
 
-// EstadoSeguimiento: GET /pedido/{token}/estado
-// Lo pide la página cada 15 segundos: solo la tarjeta del estado y los pasos.
+// EstadoSeguimiento: GET /pedido/{token}/estado?estado=<el que se ve>
+// Lo pide la página cada 15 segundos. Con una consulta mira el estado: si sigue igual, 204 y htmx
+// no toca nada. Si cambió, devuelve el cuerpo entero (estado, pasos y lo que tiene que hacer el
+// cliente: al cancelar, por ejemplo, ya no se pide la transferencia).
 func (a *API) EstadoSeguimiento(w http.ResponseWriter, r *http.Request) {
+	visto := r.URL.Query().Get("estado")
+	if visto == "" {
+		// Una página abierta antes de esta versión: que se recargue una vez.
+		w.Header().Set("HX-Refresh", "true")
+		return
+	}
+	estado, err := a.q.GetEstadoPorToken(r.Context(), r.PathValue("token"))
+	if errors.Is(err, sql.ErrNoRows) {
+		http.Error(w, "No encontramos ese pedido", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		http.Error(w, "No se pudo cargar el pedido", http.StatusInternalServerError)
+		return
+	}
+	if estado == visto {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	s, err := a.vistaSeguimiento(r)
 	if err != nil {
-		http.Error(w, "No se pudo cargar el pedido", http.StatusNotFound)
+		http.Error(w, "No se pudo cargar el pedido", http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	views.EstadoSeguimiento(s).Render(r.Context(), w)
+	views.SeguimientoCuerpo(s).Render(r.Context(), w)
 }
 
 func (a *API) vistaSeguimiento(r *http.Request) (views.VistaSeguimiento, error) {
@@ -720,7 +781,7 @@ func (a *API) vistaSeguimiento(r *http.Request) (views.VistaSeguimiento, error) 
 	if err != nil {
 		return views.VistaSeguimiento{}, err
 	}
-	items, err := a.q.ListItemsPedido(ctx, p.ID)
+	items, err := a.q.ListItemsPedidoConDoble(ctx, p.ID)
 	if err != nil {
 		return views.VistaSeguimiento{}, err
 	}
@@ -736,15 +797,6 @@ func (a *API) vistaSeguimiento(r *http.Request) (views.VistaSeguimiento, error) 
 	if err != nil {
 		return views.VistaSeguimiento{}, err
 	}
-	productos, err := a.q.ListProductos(ctx)
-	if err != nil {
-		return views.VistaSeguimiento{}, err
-	}
-	conDoble := map[int32]bool{}
-	for _, pr := range productos {
-		conDoble[pr.ID] = pr.PrecioDoble.Valid
-	}
-
 	s := views.VistaSeguimiento{
 		ID: p.ID, Token: p.Token, Estado: p.Estado, Total: p.Total,
 		Transferencia: p.Pago == pedidos.PagoTransferencia, Alias: aj.AliasCbu, Titular: aj.Titular,
@@ -785,7 +837,7 @@ func (a *API) vistaSeguimiento(r *http.Request) (views.VistaSeguimiento, error) 
 	for _, it := range items {
 		precio, _ := pedidos.CentavosDe(it.PrecioUnitario)
 		linea := pedidos.Linea{Cantidad: int(it.Cantidad), Precio: precio}
-		cl := views.CliLinea{Titulo: tituloLinea(it.Nombre, it.Tamano, it.ProductoID.Valid && conDoble[it.ProductoID.Int32]), Aclaraciones: it.Aclaraciones, Cantidad: int(it.Cantidad)}
+		cl := views.CliLinea{Titulo: tituloLinea(it.Nombre, it.Tamano, it.TieneDoble), Aclaraciones: it.Aclaraciones, Cantidad: int(it.Cantidad)}
 		esPromo := it.Detalle != ""
 		if esPromo {
 			cl.Titulo, cl.Detalle = it.Nombre+" · PROMO", []string{it.Detalle}
@@ -815,6 +867,13 @@ func (a *API) vistaSeguimiento(r *http.Request) (views.VistaSeguimiento, error) 
 		llega = c.Add(time.Duration(p.DemoraMin.Int16) * time.Minute).Format("15:04")
 	}
 	s.Titulo, s.Texto = textosSeguimiento(p, llega, rechazado, aj.DireccionRetiro)
+	if llega != "" && (p.Estado == pedidos.EstadoConfirmado || p.Estado == pedidos.EstadoEnCamino) {
+		s.Hora, s.HoraEtiqueta = llega, "LLEGA APROX."
+		if p.Entrega == pedidos.EntregaRetiro {
+			s.HoraEtiqueta = "LISTO APROX."
+		}
+	}
+	s.Ahora, s.AhoraAncla = proximoPaso(p)
 	if p.Estado != pedidos.EstadoCancelado {
 		pasos := []struct{ evento, texto string }{
 			{pedidos.EventoRecibido, "Recibimos tu pedido"},
@@ -844,19 +903,13 @@ func textosSeguimiento(p sqlc.Pedido, llega string, rechazado bool, direccionRet
 	case pedidos.EstadoPendiente:
 		return "Recibimos tu pedido", "Esperando que Forest lo confirme. Suele tardar unos minutos."
 	case pedidos.EstadoConfirmado:
-		switch {
-		case llega != "" && p.Entrega == pedidos.EntregaDelivery:
-			texto = "Llega aprox. a las " + llega + "."
-		case llega != "":
-			texto = "Va a estar listo para retirar aprox. a las " + llega + "."
+		// La hora estimada va destacada aparte (VistaSeguimiento.Hora).
+		if p.Entrega == pedidos.EntregaRetiro {
+			return "¡Confirmado! Lo estamos preparando", "Te avisamos acá cuando esté listo para retirar."
 		}
-		return "¡Confirmado! Lo estamos preparando", texto
+		return "¡Confirmado! Lo estamos preparando", "Te avisamos acá cuando salga para " + p.Direccion + "."
 	case pedidos.EstadoEnCamino:
-		texto = "Ya sale para " + p.Direccion + "."
-		if llega != "" {
-			texto = "Llega aprox. a las " + llega + " a " + p.Direccion + "."
-		}
-		return "Tu pedido está en camino", texto
+		return "Tu pedido está en camino", "Va para " + p.Direccion + "."
 	case pedidos.EstadoListo:
 		texto = "Ya podés pasar a retirarlo."
 		if direccionRetiro != "" {
@@ -873,6 +926,35 @@ func textosSeguimiento(p sqlc.Pedido, llega string, rechazado bool, direccionRet
 		return "No pudimos tomar tu pedido", "Nos quedamos sin algo de lo que pediste. Si ya transferiste, te devolvemos la plata."
 	}
 	return "Se canceló tu pedido", "Si ya transferiste, te devolvemos la plata. Cualquier duda, escribinos."
+}
+
+// proximoPaso es lo que tiene que hacer el cliente ahora ("" si nada), con el ancla de la caja
+// donde lo hace (la de pago o la de ubicación), para la tarjeta de arriba del seguimiento. Sigue
+// las mismas reglas que las cajas: la de pago está mientras no se cancele, el pedido de ubicación
+// mientras el pedido esté en curso.
+func proximoPaso(p sqlc.Pedido) (texto, ancla string) {
+	enCurso := p.Estado == pedidos.EstadoPendiente || p.Estado == pedidos.EstadoConfirmado || p.Estado == pedidos.EstadoEnCamino || p.Estado == pedidos.EstadoListo
+	antesDeSalir := p.Estado == pedidos.EstadoPendiente || p.Estado == pedidos.EstadoConfirmado
+	transferencia := p.Pago == pedidos.PagoTransferencia
+	delivery := p.Entrega == pedidos.EntregaDelivery
+	total := views.Precio(p.Total)
+	switch {
+	case !enCurso:
+		return "", ""
+	case transferencia && delivery && p.Estado != pedidos.EstadoListo:
+		return "Transferí " + total + " y mandanos el comprobante y tu ubicación por WhatsApp.", "#pago"
+	case transferencia && !delivery && antesDeSalir:
+		return "Transferí " + total + " y mandanos el comprobante por WhatsApp.", "#pago"
+	case delivery && antesDeSalir:
+		return "Mandanos tu ubicación por WhatsApp.", "#ubicacion"
+	case delivery && p.Estado == pedidos.EstadoEnCamino:
+		return "Tené listos " + total + " en efectivo.", ""
+	case p.Estado == pedidos.EstadoListo && !transferencia:
+		return "Pasá a retirarlo y llevá " + total + " en efectivo.", ""
+	case p.Estado == pedidos.EstadoListo:
+		return "Pasá a retirarlo.", ""
+	}
+	return "", ""
 }
 
 // ---------- ayudas ----------

@@ -174,10 +174,14 @@ func TestPedidoCompleto(t *testing.T) {
 	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/menu" {
 		t.Fatalf("agregar = %d %s", rec.Code, rec.Header().Get("Location"))
 	}
-	// Dos gaseosas desde el menú: la fila y la barra de abajo por OOB.
+	// Dos gaseosas desde el menú: el número de la fila, y el detalle de la barra y el número del
+	// carrito por OOB (los botones y los links no se reemplazan).
 	n.pedir(http.MethodPost, "/carrito/rapido", url.Values{"producto": {idTexto(tt.gaseosa.ID)}, "paso": {"1"}}, true)
 	body = n.pedir(http.MethodPost, "/carrito/rapido", url.Values{"producto": {idTexto(tt.gaseosa.ID)}, "paso": {"1"}}, true).Body.String()
-	debeContener(t, "rápido", body, "<span>2</span>", `id="barra-pedido"`, "3 productos · $22.500", `id="boton-carrito"`)
+	debeContener(t, "rápido", body, `id="rapida-n-`+idTexto(tt.gaseosa.ID)+`" data-n="2"`, `id="barra-detalle"`, "3 productos · $22.500", `id="boton-carrito-n"`, `hx-swap-oob="true"`)
+	if strings.Contains(body, "<button") {
+		t.Error("el toque no tiene que reemplazar los botones")
+	}
 
 	body = n.pedir(http.MethodGet, "/menu", nil, false).Body.String()
 	debeContener(t, "menú con pedido", body, "1 en el pedido", "HACER PEDIDO")
@@ -282,14 +286,14 @@ func TestSeguimiento_Estados(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := tt.nav.pedir(http.MethodGet, ruta, nil, false).Body.String()
-	debeContener(t, "confirmado", body, "¡Confirmado! Lo estamos preparando", "Llega aprox. a las", "Confirmado, en preparación", "En camino", "Classic · Doble")
+	debeContener(t, "confirmado", body, "¡Confirmado! Lo estamos preparando", "LLEGA APROX.", "Confirmado, en preparación", "En camino", "Classic · Doble")
 	if strings.Contains(body, "PAGO POR TRANSFERENCIA") {
 		t.Error("en efectivo no va el alias")
 	}
 	// Delivery en efectivo: también pide la ubicación.
 	debeContener(t, "ubicación", body, "MANDANOS TU UBICACIÓN", "te+env%C3%ADo+mi+ubicaci%C3%B3n")
 	// La parte que se pide sola cada 15 s.
-	debeContener(t, "estado", tt.nav.pedir(http.MethodGet, ruta+"/estado", nil, true).Body.String(), `id="seguimiento-estado"`, "¡Confirmado!")
+	debeContener(t, "estado", tt.nav.pedir(http.MethodGet, ruta+"/estado?estado=pendiente", nil, true).Body.String(), `id="seguimiento"`, `id="seguimiento-estado"`, "¡Confirmado!")
 
 	if _, err := pedidos.CambiarEstado(ctx, tt.db, p.ID, pedidos.AccionCancelar, 0); err != nil {
 		t.Fatal(err)
@@ -438,7 +442,7 @@ func TestSeguimiento_RetiroListo(t *testing.T) {
 	mux := conSesion(tt.nav.mux, adminTest)
 	debeContener(t, "detalle", pedirPanel(mux, "/admin/pedidos/"+idTexto(p.ID), true).Body.String(), "LISTO PARA RETIRAR", "/admin/pedidos/"+idTexto(p.ID)+"/listo")
 	body := tt.nav.pedir(http.MethodGet, "/pedido/"+p.Token, nil, false).Body.String()
-	debeContener(t, "retiro confirmado", body, "Va a estar listo para retirar aprox. a las", "Listo para retirar", "Retirado")
+	debeContener(t, "retiro confirmado", body, "LISTO APROX.", "Listo para retirar", "Retirado")
 	if strings.Contains(body, "En camino") {
 		t.Error("un retiro no tiene el paso En camino")
 	}

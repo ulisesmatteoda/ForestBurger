@@ -38,3 +38,7 @@ RETURNING *;
 DELETE FROM producto WHERE id = $1;
 -- name: ListProductosPorCategoria :many
 SELECT * FROM producto WHERE categoria = $1 ORDER BY nombre;
+
+-- name: ListProductosPorIDs :many
+-- Los productos de un carrito, de un saque.
+SELECT * FROM producto WHERE id = ANY(sqlc.arg(ids)::int[]);

@@ -634,7 +634,7 @@ Va todo en la app, sin librerías nuevas:
   (Cloudflare), hay que tomar el anteúltimo: ver `ipCliente` en `handlers/limite.go`.
 - **Cabeceras en todas las respuestas:** `X-Content-Type-Options: nosniff`,
   `Referrer-Policy: same-origin`, `X-Frame-Options: DENY` y una **Content-Security-Policy**:
-  - scripts solo propios y htmx de unpkg, sin inline ni eval (htmx va con `allowEval: false`;
+  - scripts solo propios (htmx va en `static/htmx.min.js`, servido por la app), sin inline ni eval (htmx va con `allowEval: false`;
     por eso el Esc del modal está en `panel.js`);
   - imágenes propias, `data:` (la vista previa de la foto) y las de `FOTOS_URL_PUBLICA`;
   - `frame-ancestors 'none'`.

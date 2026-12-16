@@ -21,3 +21,7 @@ RETURNING *;
 
 -- name: DeleteExtra :exec
 DELETE FROM extra WHERE id = $1;
+
+-- name: ListExtrasPorIDs :many
+-- Los extras de un carrito, de un saque.
+SELECT * FROM extra WHERE id = ANY(sqlc.arg(ids)::int[]);

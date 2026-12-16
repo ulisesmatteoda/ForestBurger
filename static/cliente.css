@@ -55,6 +55,9 @@ button { font-family: inherit; }
   position: relative; display: grid; place-items: center; width: 46px; height: 46px;
   border-radius: 12px; background: var(--superficie); color: var(--crema);
 }
+.boton-carrito-n[data-n="0"] { display: none; }
+/* Solo para lectores de pantalla. */
+.cli-oculto { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .boton-carrito-n {
   position: absolute; top: -6px; right: -6px; min-width: 22px; height: 22px; padding: 0 6px;
   display: grid; place-items: center; border-radius: 999px; background: var(--crema); color: var(--verde);
@@ -118,6 +121,11 @@ button { font-family: inherit; }
   display: grid; place-items: center; width: 44px; height: 44px; border-radius: 12px;
   background: var(--crema); color: var(--verde); font-size: 26px; font-weight: 700; text-decoration: none;
 }
+/* La fila de una burger que se puede pedir es un link entero. */
+.cli-fila-link { color: inherit; text-decoration: none; -webkit-tap-highlight-color: transparent; }
+.cli-fila-link:active { background: rgba(255, 255, 255, 0.04); }
+.cli-fila-link:active .cli-mas { transform: scale(0.92); }
+.cli-fila-link:focus-visible { outline: 2px solid var(--crema); outline-offset: 2px; border-radius: 8px; }
 .cli-fila.agotado .cli-fila-texto, .cli-fila.agotado .cli-precios, .cli-fila.agotado .cli-precio-unico { opacity: 0.45; }
 .cli-agotado { padding: 6px 10px; border: 1px solid var(--peligro); border-radius: 999px; color: var(--peligro); font-size: 11px; font-weight: 800; letter-spacing: 1px; }
 
@@ -131,6 +139,12 @@ button { font-family: inherit; }
 .cli-stepper button:disabled { opacity: 0.35; cursor: default; }
 .cli-stepper span { min-width: 26px; text-align: center; font-weight: 800; }
 .cli-stepper-grande button { width: 44px; height: 44px; }
+.cli-stepper button:active:not(:disabled) { transform: scale(0.9); }
+/* Bebidas del menú: el − en 0 no se puede tocar (el número dice data-n="0"), y mientras se guarda
+   un toque el número titila. */
+.cli-stepper:has([data-n="0"]) button.menos { opacity: 0.35; pointer-events: none; }
+.cli-stepper.htmx-request [data-n] { animation: cli-guardando 0.7s ease-in-out infinite alternate; }
+@keyframes cli-guardando { from { opacity: 1; } to { opacity: 0.35; } }
 
 /* La barra de abajo (fija, del ancho de la página) */
 .cli-barra-abajo {
@@ -138,7 +152,7 @@ button { font-family: inherit; }
   width: 100%; max-width: var(--ancho); padding: 14px 16px calc(14px + env(safe-area-inset-bottom));
   background: var(--verde-oscuro); border-top: 1px solid var(--divisor);
 }
-.cli-barra-abajo:empty { display: none; }
+.cli-barra-abajo:empty, .cli-barra-abajo:has(#barra-detalle[data-n="0"]) { display: none; }
 /* El honeypot del form de confirmar: fuera de la pantalla (no display:none, que algunos bots
    detectan y saltean). */
 .cli-trampa { position: absolute; left: -10000px; top: auto; width: 1px; height: 1px; overflow: hidden; }
@@ -219,6 +233,12 @@ button { font-family: inherit; }
 .cli-estado { padding: 22px 20px; border-radius: 18px; background: var(--crema); color: var(--verde); }
 .cli-estado h1 { margin: 6px 0 8px; font-size: 34px; }
 .cli-estado-numero { font-size: 12px; font-weight: 700; letter-spacing: 2px; opacity: 0.7; }
+.cli-estado-hora { display: flex; align-items: baseline; gap: 10px; margin: 2px 0 6px; }
+.cli-estado-hora span { font-size: 12px; font-weight: 800; letter-spacing: 2px; }
+.cli-estado-hora strong { font-family: 'Barlow Semi Condensed', sans-serif; font-size: 40px; font-weight: 800; line-height: 1; }
+.cli-estado-ahora { display: flex; flex-direction: column; gap: 2px; margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(2, 51, 32, 0.2); font-weight: 700; }
+.cli-estado-ahora span { font-size: 11px; font-weight: 800; letter-spacing: 2px; opacity: 0.7; }
+.cli-estado-ahora a { color: inherit; }
 .cli-estado.estado-cancelado { background: rgba(242, 139, 130, 0.18); color: var(--texto); border: 1px solid var(--peligro); }
 .cli-vivo { display: flex; align-items: center; justify-content: center; gap: 8px; margin-top: 12px; font-size: 13px; color: var(--texto-2); }
 .cli-vivo::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--whatsapp); animation: latido 1.6s ease-in-out infinite; }

@@ -92,7 +92,7 @@ func TestCabecerasSeguridad(t *testing.T) {
 			t.Errorf("faltan cabeceras: %v", h)
 		}
 		csp := h.Get("Content-Security-Policy")
-		for _, esperado := range []string{"frame-ancestors 'none'", "script-src 'self' https://unpkg.com;", "default-src 'self'"} {
+		for _, esperado := range []string{"frame-ancestors 'none'", "script-src 'self';", "default-src 'self'"} {
 			if !strings.Contains(csp, esperado) {
 				t.Errorf("la CSP no tiene %q: %s", esperado, csp)
 			}

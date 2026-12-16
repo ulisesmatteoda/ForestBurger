@@ -112,6 +112,7 @@ func main() {
 
 	views.VersionEstilos = versionDe("static/styles.css")
 	views.VersionPanelJS = versionDe("static/panel.js")
+	views.VersionHtmx = versionDe("static/htmx.min.js")
 	views.VersionCliente = versionDe("static/cliente.css")
 
 	// Router: acá se registran los handlers de la API, que reciben queries.
@@ -184,8 +185,8 @@ func armarHandler(mux http.Handler, staging bool, urlFotos string) http.Handler 
 // politicaContenido arma la Content-Security-Policy: le dice al navegador de dónde puede cargar
 // cada cosa, así un script inyectado (si alguna vez se escapara algo mal) no corre ni manda datos
 // afuera. Lo que usa la app:
-//   - scripts: los propios (panel.js) y htmx desde unpkg. Nada inline y sin eval (htmx va con
-//     allowEval en false);
+//   - scripts: solo los propios (htmx.min.js y panel.js, servidos por la app). Nada inline y sin
+//     eval (htmx va con allowEval en false);
 //   - estilos: los propios y la hoja de Google Fonts. 'unsafe-inline' porque las vistas usan
 //     atributos style (--alto, --columnas, --avance) y htmx agrega un <style> para sus indicadores;
 //   - imágenes: las propias, data: (la vista previa de la foto antes de subirla) y las de R2;
@@ -198,7 +199,7 @@ func politicaContenido(urlFotos string) string {
 	}
 	return strings.Join([]string{
 		"default-src 'self'",
-		"script-src 'self' https://unpkg.com",
+		"script-src 'self'",
 		"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
 		"font-src https://fonts.gstatic.com",
 		"img-src " + img,

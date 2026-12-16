@@ -39,10 +39,14 @@ El diseño está en Figma: archivo `sU9jcobXIMVEt95QMQfrGI`, páginas Admin `15:
   - el filtro de la página se recupera con `HX-Current-URL`;
   - las actualizaciones fuera del target van con `hx-swap-oob`;
   - sin htmx, cada ruta devuelve la página completa (con el modal abierto si corresponde);
+  - htmx se sirve desde la app (`static/htmx.min.js`, 1.9.10, con `defer`); la CSP solo permite scripts propios;
+  - en la web del cliente todas las solicitudes van en **una sola cola** (`hx-sync="this:queue all"` en `.cli`). Por eso un toque no reemplaza el elemento que lo pidió: htmx descarta una solicitud en cola si su elemento ya no está en la página. Las filas de bebidas cambian solo su número, y la barra y el carrito, su detalle por OOB. Los forms que se reemplazan enteros (burger, promo, carrito) apagan sus botones mientras recalculan (`hx-disabled-elt`);
+  - el seguimiento pregunta cada 15 s con el estado que se ve: 204 si sigue igual, el cuerpo entero si cambió;
   - **la navegación usa `hx-boost`** (sidebar, tabbar, VER del aviso, links de la web del cliente). Un pedido boosteado (`HX-Boosted`) es una página completa: `esHTMX` devuelve false. Los forms que mandan algo y redirigen llevan `hx-boost="false"`. `panel.js` va en el `<head>`, porque el body se reemplaza.
 - **Tests:**
   - de handlers, con `setupAPI`/`setup`/`conSesion` en `handlers/`;
   - de base, con `internal/basetest.Abrir(t)`, que trunca las tablas.
+  - Las pantallas del cliente cotizan con `pedidos.Cotizador`: lee cada producto, extra o promo una sola vez por solicitud. Para medir idas y vueltas y tiempos con una base lejana: `MEDIR_CARRITO=1 MEDIR_LATENCIA_MS=20 go test ./handlers -run MedirCarrito -v` (usa el proxy de `internal/medir`).
   - Para lo que depende de htmx o del navegador, probar en un navegador de verdad (Chromium de Playwright).
   - Esas pruebas van con una copia del servidor en otro puerto, para no tocar el `make run` del usuario.
 - Las credenciales tienen que coincidir en `.env` / `docker-compose.yml`, en el `DB_URL` del Makefile y en el connection string de Go y de los tests. **Nunca mostrar los valores de `.env`.**

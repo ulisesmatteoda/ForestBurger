@@ -42,6 +42,11 @@ func CalcularPresupuesto(ctx context.Context, db *sql.DB, n NuevoPedido) (Presup
 	if err != nil {
 		return Presupuesto{}, err
 	}
+	return presupuestoDe(items, c), nil
+}
+
+// presupuestoDe pasa los ítems cotizados a los renglones que se muestran.
+func presupuestoDe(items []itemArmado, c Cuentas) Presupuesto {
 	p := Presupuesto{Cuentas: c}
 	for _, it := range items {
 		unidad, _ := CentavosDe(it.item.PrecioUnitario)
@@ -56,5 +61,5 @@ func CalcularPresupuesto(ctx context.Context, db *sql.DB, n NuevoPedido) (Presup
 		l.Total = Centavos(l.Cantidad) * unidad
 		p.Lineas = append(p.Lineas, l)
 	}
-	return p, nil
+	return p
 }

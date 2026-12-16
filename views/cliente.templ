@@ -154,6 +154,10 @@ type VistaSeguimiento struct {
 	Token           string
 	Estado          string
 	Titulo, Texto   string
+	Hora            string // "21:30": cuándo llega (o está listo), ya confirmado
+	HoraEtiqueta    string // "LLEGA APROX." o "LISTO APROX."
+	Ahora           string // lo que tiene que hacer el cliente ahora ("" si nada)
+	AhoraAncla      string // "#pago" o "#ubicacion": la caja donde lo hace
 	Pasos           []PasoSeguimiento
 	Activa          bool // todavía puede cambiar: la página se actualiza sola
 	Transferencia   bool
@@ -181,7 +185,9 @@ templ DocumentoCliente(titulo string) {
 			<meta name="theme-color" content="#023320"/>
 			<link rel="icon" type="image/png" href="/static/icons/icon-192.png"/>
 			<meta name="htmx-config" content='{"historyCacheSize":0,"refreshOnHistoryMiss":true,"allowEval":false}'/>
-			<script src="https://unpkg.com/htmx.org@1.9.10"></script>
+			// htmx va desde la app y con defer: no frena la lectura de la página. Se ejecuta antes que
+			// panel.js (los defer corren en orden).
+			<script src={ "/static/htmx.min.js?v=" + VersionHtmx } defer></script>
 			<script src={ "/static/panel.js?v=" + VersionPanelJS } defer></script>
 			<link rel="preconnect" href="https://fonts.googleapis.com"/>
 			<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600;700&family=Barlow+Semi+Condensed:wght@700;800&display=swap" rel="stylesheet"/>
@@ -192,7 +198,9 @@ templ DocumentoCliente(titulo string) {
 			// hx-boost: los links (menú, burger, carrito, volver) no recargan la página. Los forms que
 			// mandan algo (agregar, revisar, confirmar) llevan hx-boost="false": son POST comunes que
 			// redirigen, y la URL tiene que quedar la del redirect.
-			<div class="cli" hx-boost="true">
+			// hx-sync: todas las solicitudes de la página van en una sola cola, en orden. Un toque
+			// sale con la cookie del anterior, y un link tocado mientras se guarda algo espera.
+			<div class="cli" hx-boost="true" hx-sync="this:queue all">
 				{ children... }
 			</div>
 		</body>
@@ -210,43 +218,54 @@ templ marcaCliente() {
 templ headerMenu(b BarraPedido) {
 	<header class="cli-header">
 		@marcaCliente()
-		@BotonCarrito(b, false)
+		@BotonCarrito(b)
 	</header>
 }
 
-templ BotonCarrito(b BarraPedido, oob bool) {
-	<a
-		id="boton-carrito"
-		href="/carrito"
-		class="boton-carrito"
-		aria-label={ fmt.Sprintf("Tu pedido: %d productos", b.Unidades) }
-		if oob {
-			hx-swap-oob="true"
-		}
-	>
+// BotonCarrito es el carrito de arriba. Los toques del menú cambian solo su número (CuentaCarrito,
+// por OOB): el link queda, así un toque al carrito que espera en la cola de htmx no se pierde.
+templ BotonCarrito(b BarraPedido) {
+	<a id="boton-carrito" href="/carrito" class="boton-carrito">
 		@IconoCarrito()
-		if b.Unidades > 0 {
-			<span class="boton-carrito-n">{ fmt.Sprint(b.Unidades) }</span>
-		}
+		<span class="cli-oculto">Tu pedido</span>
+		@CuentaCarrito(b, false)
 	</a>
 }
 
-// BarraPedidoAbajo es "HACER PEDIDO · 4 productos · $63.000" (vacía si no hay nada).
-templ BarraPedidoAbajo(b BarraPedido, oob bool) {
-	<div
-		id="barra-pedido"
-		class="cli-barra-abajo"
+templ CuentaCarrito(b BarraPedido, oob bool) {
+	<span
+		id="boton-carrito-n"
+		class="boton-carrito-n"
+		data-n={ fmt.Sprint(b.Unidades) }
 		if oob {
 			hx-swap-oob="true"
 		}
 	>
-		if b.Unidades > 0 {
-			<a href="/carrito" class="cli-boton cli-boton-pedido">
-				<span>HACER PEDIDO</span>
-				<span class="cli-boton-detalle">{ unidadesTexto(b.Unidades) } · { formatPrecio(b.Total) }</span>
-			</a>
-		}
+		{ fmt.Sprint(b.Unidades) }
+		<span class="cli-oculto">{ unidadesTexto(b.Unidades) }</span>
+	</span>
+}
+
+// BarraPedidoAbajo es "HACER PEDIDO · 4 productos · $63.000" (oculta si no hay nada). Igual que el
+// carrito de arriba, los toques cambian solo el detalle (DetalleBarra) y el link queda.
+templ BarraPedidoAbajo(b BarraPedido) {
+	<div id="barra-pedido" class="cli-barra-abajo">
+		<a href="/carrito" class="cli-boton cli-boton-pedido">
+			<span>HACER PEDIDO</span>
+			@DetalleBarra(b, false)
+		</a>
 	</div>
+}
+
+templ DetalleBarra(b BarraPedido, oob bool) {
+	<span
+		id="barra-detalle"
+		class="cli-boton-detalle"
+		data-n={ fmt.Sprint(b.Unidades) }
+		if oob {
+			hx-swap-oob="true"
+		}
+	>{ unidadesTexto(b.Unidades) } · { formatPrecio(b.Total) }</span>
 }
 
 templ volver(href string) {
@@ -362,39 +381,52 @@ templ MenuPage(m VistaMenu) {
 			}
 		</main>
 		if m.Abierto {
-			@BarraPedidoAbajo(m.Barra, false)
+			@BarraPedidoAbajo(m.Barra)
 		}
 	}
 }
 
-// filaBurger es una hamburguesa del menú: el "+" abre su pantalla.
+// filaBurger es una hamburguesa del menú. Si se puede pedir, toda la fila es el link a su
+// pantalla (el "+" es solo el dibujo); agotada o con el local cerrado, es un div.
 templ filaBurger(p ProductoMenu, abierto bool) {
-	<div class={ "cli-fila", templ.KV("agotado", p.Agotado) }>
-		<div class="cli-fila-texto">
-			<h3>
-				{ p.Nombre }
-				if p.EnPedido > 0 {
-					<span class="cli-en-pedido">{ fmt.Sprint(p.EnPedido) } en el pedido</span>
-				}
-			</h3>
-			<p>{ p.Descripcion }</p>
-		</div>
-		<div class="cli-precios">
-			<span>{ numeroPrecio(p.Simple) }</span>
-			if p.Doble != "" {
-				<span>{ numeroPrecio(p.Doble) }</span>
+	if abierto && !p.Agotado {
+		<a href={ templ.URL(fmt.Sprintf("/menu/%d", p.ID)) } class="cli-fila cli-fila-link" aria-label={ "Agregar " + p.Nombre }>
+			@contenidoBurger(p)
+			<span class="cli-mas" aria-hidden="true">+</span>
+		</a>
+	} else {
+		<div class={ "cli-fila", templ.KV("agotado", p.Agotado) }>
+			@contenidoBurger(p)
+			if p.Agotado {
+				<span class="cli-agotado">AGOTADO</span>
 			}
 		</div>
-		if p.Agotado {
-			<span class="cli-agotado">AGOTADO</span>
-		} else if abierto {
-			<a href={ templ.URL(fmt.Sprintf("/menu/%d", p.ID)) } class="cli-mas" aria-label={ "Agregar " + p.Nombre }>+</a>
+	}
+}
+
+templ contenidoBurger(p ProductoMenu) {
+	<div class="cli-fila-texto">
+		<h3>
+			{ p.Nombre }
+			if p.EnPedido > 0 {
+				<span class="cli-en-pedido">{ fmt.Sprint(p.EnPedido) } en el pedido</span>
+			}
+		</h3>
+		<p>{ p.Descripcion }</p>
+	</div>
+	<div class="cli-precios">
+		<span>{ numeroPrecio(p.Simple) }</span>
+		if p.Doble != "" {
+			<span>{ numeroPrecio(p.Doble) }</span>
 		}
 	</div>
 }
 
 // FilaRapida es una bebida o un acompañamiento: − n + en la misma fila. Cada toque guarda en el
-// carrito y devuelve la fila, más la barra de abajo y el botón del carrito por OOB.
+// carrito y devuelve solo el número (CuentaRapida), más el detalle de la barra y el número del
+// carrito por OOB. Los botones no se reemplazan: varios toques seguidos esperan en la cola de htmx
+// (hx-sync en .cli) y salen todos, cada uno con la cookie que dejó el anterior. El − en 0 lo apaga
+// el CSS (data-n="0").
 templ FilaRapida(p ProductoMenu, abierto bool) {
 	<div id={ fmt.Sprintf("rapida-%d", p.ID) } class={ "cli-fila", "cli-fila-rapida", templ.KV("agotado", p.Agotado) }>
 		<div class="cli-fila-texto">
@@ -408,12 +440,28 @@ templ FilaRapida(p ProductoMenu, abierto bool) {
 			<span class="cli-agotado">AGOTADO</span>
 		} else if abierto {
 			<div class="cli-stepper">
-				<button type="button" hx-post="/carrito/rapido" hx-vals={ fmt.Sprintf(`{"producto":"%d","paso":"-1"}`, p.ID) } hx-target={ fmt.Sprintf("#rapida-%d", p.ID) } hx-swap="outerHTML" disabled?={ p.EnPedido == 0 } aria-label={ "Uno menos de " + p.Nombre }>−</button>
-				<span>{ fmt.Sprint(p.EnPedido) }</span>
-				<button type="button" class="mas" hx-post="/carrito/rapido" hx-vals={ fmt.Sprintf(`{"producto":"%d","paso":"1"}`, p.ID) } hx-target={ fmt.Sprintf("#rapida-%d", p.ID) } hx-swap="outerHTML" aria-label={ "Uno más de " + p.Nombre }>+</button>
+				<button type="button" class="menos" { tocarRapida(p.ID, -1)... } aria-label={ "Uno menos de " + p.Nombre }>−</button>
+				@CuentaRapida(p.ID, p.EnPedido)
+				<button type="button" class="mas" { tocarRapida(p.ID, 1)... } aria-label={ "Uno más de " + p.Nombre }>+</button>
 			</div>
 		}
 	</div>
+}
+
+templ CuentaRapida(id int32, n int) {
+	<span id={ fmt.Sprintf("rapida-n-%d", id) } data-n={ fmt.Sprint(n) }>{ fmt.Sprint(n) }</span>
+}
+
+// tocarRapida: el toque cambia el número de la fila; mientras se guarda, la fila titila
+// (htmx-request en el stepper).
+func tocarRapida(id int32, paso int) templ.Attributes {
+	return templ.Attributes{
+		"hx-post":      "/carrito/rapido",
+		"hx-vals":      fmt.Sprintf(`{"producto":"%d","paso":"%d"}`, id, paso),
+		"hx-target":    fmt.Sprintf("#rapida-n-%d", id),
+		"hx-swap":      "outerHTML",
+		"hx-indicator": "closest .cli-stepper",
+	}
 }
 
 // ---------- 3 · Burger con extras ----------
@@ -432,6 +480,9 @@ func burgerArma(id int32) templ.Attributes {
 		"hx-target": "#form-burger",
 		"hx-select": "#form-burger",
 		"hx-swap":   "outerHTML",
+		// Mientras se recalcula, los botones (también AGREGAR) y el tamaño quedan apagados: el form
+		// se reemplaza entero, así que un toque ahora se perdería o mandaría lo de antes.
+		"hx-disabled-elt": "#form-burger button, #form-burger input[type=radio]",
 	}
 }
 
@@ -525,6 +576,7 @@ func promoArma(id int32, vals string) templ.Attributes {
 	return templ.Attributes{
 		"hx-post": fmt.Sprintf("/promo/%d/armar", id), "hx-vals": vals,
 		"hx-target": "#form-promo-armar", "hx-select": "#form-promo-armar", "hx-swap": "outerHTML",
+		"hx-disabled-elt": "#form-promo-armar button, #form-promo-armar input[type=radio]",
 	}
 }
 
@@ -703,7 +755,8 @@ templ CarritoPage(c VistaCarrito) {
 // carritoArma: el − n + de cada renglón y el cambio de entrega piden el form recalculado (los
 // datos escritos viajan con el form y vuelven igual).
 func carritoArma(ruta string) templ.Attributes {
-	return templ.Attributes{"hx-post": ruta, "hx-target": "#form-carrito", "hx-select": "#form-carrito", "hx-swap": "outerHTML"}
+	return templ.Attributes{"hx-post": ruta, "hx-target": "#form-carrito", "hx-select": "#form-carrito", "hx-swap": "outerHTML",
+		"hx-disabled-elt": "#form-carrito button, #form-carrito input[type=radio]"}
 }
 
 templ FormCarrito(c VistaCarrito) {
@@ -882,80 +935,104 @@ templ SeguimientoPage(s VistaSeguimiento) {
 		<header class="cli-header">
 			@marcaCliente()
 		</header>
-		<main class="cli-seguimiento">
-			@EstadoSeguimiento(s)
-			if s.Transferencia && s.Estado != "cancelado" {
-				<section class="cli-caja">
-					if s.ConUbicacion {
-						<h2>PAGO Y UBICACIÓN</h2>
-					} else {
-						<h2>PAGO POR TRANSFERENCIA</h2>
-					}
-					<div class="cli-alias">
-						<div>
-							<span>Transferí { formatPrecio(s.Total) } al alias</span>
-							<strong>{ s.Alias }</strong>
-							if s.Titular != "" {
-								<span class="cli-chico">Titular: { s.Titular }</span>
-							}
-						</div>
-						<button type="button" class="cli-boton cli-boton-secundario" data-copiar={ s.Alias }>COPIAR</button>
-					</div>
-					if s.Comprobante != "" && s.ConUbicacion {
-						<p>Para confirmar tu pedido y que el delivery llegue sin vueltas, mandanos por WhatsApp el comprobante y tu ubicación.</p>
-						<a href={ templ.SafeURL(s.Comprobante) } class="cli-boton cli-boton-whatsapp" target="_blank" rel="noopener">MANDAR COMPROBANTE Y UBICACIÓN</a>
-						<p class="cli-chico">Abre WhatsApp con el mensaje ya escrito. Adjuntá la captura y tocá 📎 → Ubicación.</p>
-					} else if s.Comprobante != "" {
-						<a href={ templ.SafeURL(s.Comprobante) } class="cli-boton cli-boton-whatsapp" target="_blank" rel="noopener">MANDAR COMPROBANTE</a>
-						<p class="cli-chico">Abre WhatsApp con “Comprobante del pedido #{ fmt.Sprint(s.ID) }” ya escrito. Solo adjuntás la captura.</p>
-					}
-				</section>
-			}
-			if s.Ubicacion != "" {
-				<section class="cli-caja">
-					<h2>MANDANOS TU UBICACIÓN</h2>
-					<p>Para que el delivery llegue sin vueltas, por favor envianos tu ubicación por WhatsApp.</p>
-					<a href={ templ.SafeURL(s.Ubicacion) } class="cli-boton cli-boton-whatsapp" target="_blank" rel="noopener">ENVIAR MI UBICACIÓN</a>
-					<p class="cli-chico">Abre WhatsApp con el mensaje ya escrito. Tocá 📎 → Ubicación y mandala.</p>
-				</section>
-			}
-			<section class="cli-caja cli-caja-punteada">
-				<strong>Guardá este link para ver cómo va tu pedido</strong>
-				<span class="cli-link">{ s.Link }</span>
-				<div class="cli-botones">
-					<button type="button" class="cli-boton cli-boton-secundario" data-copiar={ s.Link }>COPIAR LINK</button>
-					<a href={ templ.SafeURL(s.Compartir) } class="cli-boton cli-boton-secundario" target="_blank" rel="noopener">COMPARTIR</a>
-				</div>
-			</section>
-			<h2 class="cli-h2">TU PEDIDO</h2>
-			@lineasResumen(s.Lineas, s.Envio, s.Total)
-			<div class="cli-caja">
-				<span class="cli-chico">Entrega</span>
-				<strong>{ s.Entrega }</strong>
-			</div>
-			if s.Ayuda != "" {
-				<a href={ templ.SafeURL(s.Ayuda) } class="cli-ayuda" target="_blank" rel="noopener">¿Algún problema? Escribinos por WhatsApp</a>
-			}
-			<a href="/" class="cli-boton cli-boton-secundario">VOLVER AL INICIO</a>
-		</main>
+		@SeguimientoCuerpo(s)
 	}
 }
 
-// EstadoSeguimiento es la tarjeta del estado y los pasos. Mientras el pedido puede cambiar se pide
-// sola cada 15 segundos ("Esta página se actualiza sola"); rechazado o entregado ya no cambia.
+// SeguimientoCuerpo es todo lo que cambia con el estado: la tarjeta, los pasos y las acciones (el
+// pago, la ubicación). Cuando el estado cambia, el chequeo de cada 15 segundos lo trae entero.
+templ SeguimientoCuerpo(s VistaSeguimiento) {
+	<main id="seguimiento" class="cli-seguimiento">
+		@EstadoSeguimiento(s)
+		if s.Transferencia && s.Estado != "cancelado" {
+			<section id="pago" class="cli-caja">
+				if s.ConUbicacion {
+					<h2>PAGO Y UBICACIÓN</h2>
+				} else {
+					<h2>PAGO POR TRANSFERENCIA</h2>
+				}
+				<div class="cli-alias">
+					<div>
+						<span>Transferí { formatPrecio(s.Total) } al alias</span>
+						<strong>{ s.Alias }</strong>
+						if s.Titular != "" {
+							<span class="cli-chico">Titular: { s.Titular }</span>
+						}
+					</div>
+					<button type="button" class="cli-boton cli-boton-secundario" data-copiar={ s.Alias }>COPIAR</button>
+				</div>
+				if s.Comprobante != "" && s.ConUbicacion {
+					<p>Para confirmar tu pedido y que el delivery llegue sin vueltas, mandanos por WhatsApp el comprobante y tu ubicación.</p>
+					<a href={ templ.SafeURL(s.Comprobante) } class="cli-boton cli-boton-whatsapp" target="_blank" rel="noopener">MANDAR COMPROBANTE Y UBICACIÓN</a>
+					<p class="cli-chico">Abre WhatsApp con el mensaje ya escrito. Adjuntá la captura y tocá 📎 → Ubicación.</p>
+				} else if s.Comprobante != "" {
+					<a href={ templ.SafeURL(s.Comprobante) } class="cli-boton cli-boton-whatsapp" target="_blank" rel="noopener">MANDAR COMPROBANTE</a>
+					<p class="cli-chico">Abre WhatsApp con “Comprobante del pedido #{ fmt.Sprint(s.ID) }” ya escrito. Solo adjuntás la captura.</p>
+				}
+			</section>
+		}
+		if s.Ubicacion != "" {
+			<section id="ubicacion" class="cli-caja">
+				<h2>MANDANOS TU UBICACIÓN</h2>
+				<p>Para que el delivery llegue sin vueltas, por favor envianos tu ubicación por WhatsApp.</p>
+				<a href={ templ.SafeURL(s.Ubicacion) } class="cli-boton cli-boton-whatsapp" target="_blank" rel="noopener">ENVIAR MI UBICACIÓN</a>
+				<p class="cli-chico">Abre WhatsApp con el mensaje ya escrito. Tocá 📎 → Ubicación y mandala.</p>
+			</section>
+		}
+		<section class="cli-caja cli-caja-punteada">
+			<strong>Guardá este link para ver cómo va tu pedido</strong>
+			<span class="cli-link">{ s.Link }</span>
+			<div class="cli-botones">
+				<button type="button" class="cli-boton cli-boton-secundario" data-copiar={ s.Link }>COPIAR LINK</button>
+				<a href={ templ.SafeURL(s.Compartir) } class="cli-boton cli-boton-secundario" target="_blank" rel="noopener">COMPARTIR</a>
+			</div>
+		</section>
+		<h2 class="cli-h2">TU PEDIDO</h2>
+		@lineasResumen(s.Lineas, s.Envio, s.Total)
+		<div class="cli-caja">
+			<span class="cli-chico">Entrega</span>
+			<strong>{ s.Entrega }</strong>
+		</div>
+		if s.Ayuda != "" {
+			<a href={ templ.SafeURL(s.Ayuda) } class="cli-ayuda" target="_blank" rel="noopener">¿Algún problema? Escribinos por WhatsApp</a>
+		}
+		<a href="/" class="cli-boton cli-boton-secundario">VOLVER AL INICIO</a>
+	</main>
+}
+
+// EstadoSeguimiento es la tarjeta de arriba (qué pasa, a qué hora y qué tiene que hacer el cliente)
+// y los pasos. Mientras el pedido puede cambiar, pregunta cada 15 segundos con el estado que se ve:
+// si sigue igual, la respuesta es un 204 y no cambia nada; si no, llega el cuerpo entero
+// (SeguimientoCuerpo). Rechazado o entregado ya no pregunta.
 templ EstadoSeguimiento(s VistaSeguimiento) {
 	<div
 		id="seguimiento-estado"
 		if s.Activa {
-			hx-get={ fmt.Sprintf("/pedido/%s/estado", s.Token) }
+			hx-get={ fmt.Sprintf("/pedido/%s/estado?estado=%s", s.Token, s.Estado) }
 			hx-trigger="every 15s"
+			hx-target="#seguimiento"
 			hx-swap="outerHTML"
 		}
 	>
 		<section class={ "cli-estado", "estado-" + s.Estado }>
 			<span class="cli-estado-numero">PEDIDO #{ fmt.Sprint(s.ID) }</span>
 			<h1>{ s.Titulo }</h1>
-			<p>{ s.Texto }</p>
+			if s.Hora != "" {
+				<p class="cli-estado-hora"><span>{ s.HoraEtiqueta }</span> <strong>{ s.Hora }</strong></p>
+			}
+			if s.Texto != "" {
+				<p>{ s.Texto }</p>
+			}
+			if s.Ahora != "" {
+				<p class="cli-estado-ahora">
+					<span>AHORA</span>
+					if s.AhoraAncla != "" {
+						<a href={ templ.SafeURL(s.AhoraAncla) }>{ s.Ahora }</a>
+					} else {
+						{ s.Ahora }
+					}
+				</p>
+			}
 		</section>
 		if s.Activa {
 			<p class="cli-vivo">Esta página se actualiza sola</p>

@@ -9,6 +9,9 @@ var VersionEstilos string
 // VersionPanelJS es lo mismo para static/panel.js.
 var VersionPanelJS string
 
+// VersionHtmx es el hash de static/htmx.min.js (1.9.10, el del paquete de npm), para la caché.
+var VersionHtmx string
+
 // ClavePush es la clave pública VAPID: si no está vacía, Ajustes muestra la tarjeta para activar
 // las notificaciones push en el dispositivo (la pone handlers.ConfigurarPush).
 var ClavePush string
@@ -55,7 +58,7 @@ templ Documento(titulo string) {
 			// htmx no corre JS escrito en los atributos, así la Content-Security-Policy no necesita
 			// 'unsafe-eval' (ver cabecerasSeguridad en main.go).
 			<meta name="htmx-config" content='{"historyCacheSize":0,"refreshOnHistoryMiss":true,"allowEval":false}'/>
-			<script src="https://unpkg.com/htmx.org@1.9.10"></script>
+			<script src={ "/static/htmx.min.js?v=" + VersionHtmx } defer></script>
 			// Lo que htmx no puede hacer (copiar al portapapeles). En el <head> y no en el body: con
 			// hx-boost el body se reemplaza al navegar, y el script se volvería a cargar cada vez.
 			<script src={ "/static/panel.js?v=" + VersionPanelJS } defer></script>

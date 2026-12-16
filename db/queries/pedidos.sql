@@ -118,3 +118,16 @@ WHERE creado_en >= sqlc.arg(desde) AND creado_en < sqlc.arg(hasta) AND estado = 
 -- Para el chip "Pendientes (2)": cuántos esperan confirmación en el período.
 SELECT count(*) FROM pedido
 WHERE creado_en >= sqlc.arg(desde) AND creado_en < sqlc.arg(hasta) AND estado = 'pendiente';
+
+-- name: GetEstadoPorToken :one
+-- Lo que pregunta el seguimiento cada 15 segundos: si el estado sigue igual, no hace falta más.
+SELECT estado FROM pedido WHERE token = $1;
+
+-- name: ListItemsPedidoConDoble :many
+-- Las líneas de un pedido y si su producto tiene doble (para el título "Classic · Simple"), sin
+-- leer todo el catálogo.
+SELECT ip.*, (p.precio_doble IS NOT NULL)::boolean AS tiene_doble
+FROM item_pedido ip
+LEFT JOIN producto p ON p.id = ip.producto_id
+WHERE ip.pedido_id = $1
+ORDER BY ip.id;

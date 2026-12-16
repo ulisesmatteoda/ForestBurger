@@ -346,45 +346,6 @@ func validarItems(items []NuevoItem) error {
 	return nil
 }
 
-// lector es de dónde salen los productos, los extras y las promos al cotizar: lectorComun para el
-// presupuesto y las vistas (no espera a nadie), lectorBloqueante dentro de la transacción de Crear.
-type lector interface {
-	producto(ctx context.Context, id int32) (sqlc.Producto, error)
-	extra(ctx context.Context, id int32) (sqlc.Extra, error)
-	promo(ctx context.Context, id int32) (sqlc.Promo, error)
-	productosDePromo(ctx context.Context, id int32) ([]int32, error)
-}
-
-type lectorComun struct{ q *sqlc.Queries }
-
-func (l lectorComun) producto(ctx context.Context, id int32) (sqlc.Producto, error) {
-	return l.q.GetProducto(ctx, id)
-}
-func (l lectorComun) extra(ctx context.Context, id int32) (sqlc.Extra, error) {
-	return l.q.GetExtra(ctx, id)
-}
-func (l lectorComun) promo(ctx context.Context, id int32) (sqlc.Promo, error) {
-	return l.q.GetPromo(ctx, id)
-}
-func (l lectorComun) productosDePromo(ctx context.Context, id int32) ([]int32, error) {
-	return l.q.ListProductosDePromo(ctx, id)
-}
-
-type lectorBloqueante struct{ q *sqlc.Queries }
-
-func (l lectorBloqueante) producto(ctx context.Context, id int32) (sqlc.Producto, error) {
-	return l.q.GetProductoParaPedido(ctx, id)
-}
-func (l lectorBloqueante) extra(ctx context.Context, id int32) (sqlc.Extra, error) {
-	return l.q.GetExtraParaPedido(ctx, id)
-}
-func (l lectorBloqueante) promo(ctx context.Context, id int32) (sqlc.Promo, error) {
-	return l.q.GetPromoParaPedido(ctx, id)
-}
-func (l lectorBloqueante) productosDePromo(ctx context.Context, id int32) ([]int32, error) {
-	return l.q.ListProductosDePromo(ctx, id)
-}
-
 // cotizar busca los precios en la base (productos, extras y el envío de Ajustes) y hace las
 // cuentas. Es lo mismo para el presupuesto que se ve al armar el pedido y para el que se guarda.
 // aj son los ajustes ya leídos (en Crear, bloqueados); con nil los lee si hace falta.
@@ -396,11 +357,13 @@ func cotizar(ctx context.Context, lec lector, n NuevoPedido, aj *sqlc.Ajuste) ([
 	envio := Centavos(0)
 	if n.Entrega == EntregaDelivery {
 		if aj == nil {
-			comun, ok := lec.(lectorComun)
+			conAjustes, ok := lec.(interface {
+				ajustes(context.Context) (sqlc.Ajuste, error)
+			})
 			if !ok {
 				return nil, Cuentas{}, errors.New("cotizar: faltan los ajustes")
 			}
-			leidos, err := comun.q.GetAjustes(ctx)
+			leidos, err := conAjustes.ajustes(ctx)
 			if err != nil {
 				return nil, Cuentas{}, err
 			}
