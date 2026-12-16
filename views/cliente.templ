@@ -162,6 +162,7 @@ type VistaSeguimiento struct {
 	Lineas          []CliLinea
 	Entrega         string
 	Ayuda           string // wa.me al local
+	Ubicacion       string // wa.me al local con "Hola, te envío mi ubicación…" (solo delivery en curso)
 }
 
 // ---------- el documento ----------
@@ -892,6 +893,14 @@ templ SeguimientoPage(s VistaSeguimiento) {
 						<a href={ templ.SafeURL(s.Comprobante) } class="cli-boton cli-boton-whatsapp" target="_blank" rel="noopener">MANDAR COMPROBANTE</a>
 						<p class="cli-chico">Abre WhatsApp con “Comprobante del pedido #{ fmt.Sprint(s.ID) }” ya escrito. Solo adjuntás la captura.</p>
 					}
+				</section>
+			}
+			if s.Ubicacion != "" {
+				<section class="cli-caja">
+					<h2>MANDANOS TU UBICACIÓN</h2>
+					<p>Para que el delivery llegue sin vueltas, por favor envianos tu ubicación por WhatsApp.</p>
+					<a href={ templ.SafeURL(s.Ubicacion) } class="cli-boton cli-boton-whatsapp" target="_blank" rel="noopener">ENVIAR MI UBICACIÓN</a>
+					<p class="cli-chico">Abre WhatsApp con el mensaje ya escrito. Tocá 📎 → Ubicación y mandala.</p>
 				</section>
 			}
 			<section class="cli-caja cli-caja-punteada">

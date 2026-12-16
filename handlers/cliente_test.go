@@ -201,7 +201,8 @@ func TestPedidoCompleto(t *testing.T) {
 
 	body = n.pedir(http.MethodGet, rec.Header().Get("Location"), nil, false).Body.String()
 	debeContener(t, "seguimiento", body, "Recibimos tu pedido", "Esta página se actualiza sola", "every 15s",
-		"PAGO POR TRANSFERENCIA", "forest.burger.mp", "Comprobante del pedido", "Classic · Simple", "Delivery · Av. Colón 1234 · Tocar timbre 2B")
+		"PAGO POR TRANSFERENCIA", "forest.burger.mp", "Comprobante del pedido", "Classic · Simple", "Delivery · Av. Colón 1234 · Tocar timbre 2B",
+		"MANDANOS TU UBICACIÓN", "ENVIAR MI UBICACIÓN", "https://wa.me/5492236001122?text=Hola%2C+te+env%C3%ADo+mi+ubicaci%C3%B3n+para+el+pedido+%23"+idTexto(p.ID))
 	// En el panel, el aviso de pedido nuevo.
 	mux := conSesion(n.mux, adminTest)
 	guardarAdminTest(t, tt.q)
@@ -254,6 +255,8 @@ func TestSeguimiento_Estados(t *testing.T) {
 	if strings.Contains(body, "PAGO POR TRANSFERENCIA") {
 		t.Error("en efectivo no va el alias")
 	}
+	// Delivery en efectivo: también pide la ubicación.
+	debeContener(t, "ubicación", body, "MANDANOS TU UBICACIÓN", "te+env%C3%ADo+mi+ubicaci%C3%B3n")
 	// La parte que se pide sola cada 15 s.
 	debeContener(t, "estado", tt.nav.pedir(http.MethodGet, ruta+"/estado", nil, true).Body.String(), `id="seguimiento-estado"`, "¡Confirmado!")
 
@@ -264,6 +267,9 @@ func TestSeguimiento_Estados(t *testing.T) {
 	debeContener(t, "cancelado", body, "Se canceló tu pedido")
 	if strings.Contains(body, "every 15s") {
 		t.Error("un pedido cancelado ya no se actualiza")
+	}
+	if strings.Contains(body, "MANDANOS TU UBICACIÓN") {
+		t.Error("un pedido cancelado ya no pide la ubicación")
 	}
 
 	rec := tt.nav.pedir(http.MethodGet, "/pedido/noexiste", nil, false)
@@ -365,7 +371,7 @@ func TestPromo_ConBebidas(t *testing.T) {
 func TestSeguimiento_RetiroListo(t *testing.T) {
 	tt := setupCliente(t)
 	ctx := context.Background()
-	if err := tt.q.UpdateAjustes(ctx, sqlc.UpdateAjustesParams{DireccionRetiro: "Güemes 2850", DeliveryActivo: true, CostoEnvio: "1500"}); err != nil {
+	if err := tt.q.UpdateAjustes(ctx, sqlc.UpdateAjustesParams{Whatsapp: "2236001122", DireccionRetiro: "Güemes 2850", DeliveryActivo: true, CostoEnvio: "1500"}); err != nil {
 		t.Fatal(err)
 	}
 	p, err := pedidos.Crear(ctx, tt.db, pedidos.NuevoPedido{Cliente: "Ulises", Origen: pedidos.OrigenWeb, Entrega: pedidos.EntregaRetiro, Pago: pedidos.PagoEfectivo,
@@ -383,6 +389,9 @@ func TestSeguimiento_RetiroListo(t *testing.T) {
 	debeContener(t, "retiro confirmado", body, "Va a estar listo para retirar aprox. a las", "Listo para retirar", "Retirado")
 	if strings.Contains(body, "En camino") {
 		t.Error("un retiro no tiene el paso En camino")
+	}
+	if strings.Contains(body, "MANDANOS TU UBICACIÓN") {
+		t.Error("un retiro no pide la ubicación")
 	}
 
 	pedirExtra(mux, http.MethodPost, "/admin/pedidos/"+idTexto(p.ID)+"/listo", url.Values{}, true)
